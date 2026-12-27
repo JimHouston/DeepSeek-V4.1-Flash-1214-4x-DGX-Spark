@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+# Start DeepSeek-V4.1-Flash-1214 (Wave 40 ST3 Champion + Blackfrost v2) on 4x NVIDIA DGX Spark.
+# Original MIT launcher invoking engine/server/service.sh with the exact verified
+# 249-flag Wave 40 ST3 production configuration (GPU locked at 2,200 MHz / CPU 1,800 MHz).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ENV_FILE="${ENV_FILE:-$ROOT/launch/.env}"
+[[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
+
+# --- Cluster & endpoint paths (override via launch/.env or environment) ---
+export FLEET="${FLEET_CONF:-${FLEET:-$ROOT/fleet/homelab.conf}}"
+export DSGB10_BIN="${DSGB10_BIN:-$ROOT/engine/build/server/dsgb10_rank}"
+export DSGB10_ADDR="${LISTEN_ADDR:-${DSGB10_ADDR:-127.0.0.1}}"
+export DSGB10_PORT="${LISTEN_PORT:-${DSGB10_PORT:-18888}}"
+export DSGB10_KEY_FILE="${API_KEY_FILE:-${DSGB10_KEY_FILE:-$HOME/deepseek-1214-derisked/api-key}}"
+export DSGB10_KEEP_GIB="${KEEP_GIB:-4}"
+export START_WAIT="${START_WAIT:-900}"
+
+# Frontend / supervisor runtime guards
+export DSGB10_SSE_AUTH_HOLDBACK="${DSGB10_SSE_AUTH_HOLDBACK:-1}"
+export DSGB10_SSE_URGENT_PREFIX="${DSGB10_SSE_URGENT_PREFIX:-1}"
+export DSGB10_MEMORY_GUARD="${DSGB10_MEMORY_GUARD:-1}"
+
+MODEL_NAME="${MODEL_NAME:-DeepSeek-V4.1-Flash-1214-DERISKED-FP8-Pico}"
+TOKENIZER="${TOKENIZER:-$HOME/deepseek-1214/data/ckpt-official/tokenizer.json}"
+CF_MLP_LOCAL="${CF_MLP_LOCAL:-$ROOT/data/cfmlp_cml.bin}"
+CF_MLP_REMOTE='~/.cache/dsgb10/cfmlp_cml.bin'
+CF_MLP="${CF_MLP:-$CF_MLP_REMOTE}"
+MAX_CTX="${MAX_CTX:-1048576}"
+SLOTS="${SLOTS:-64}"
+BIG_SLOTS="${BIG_SLOTS:-12}"
+ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-4096}"
+VISION_ADDR="${VISION_ADDR:-}"
+DSFRONT_CPUS="${DSFRONT_CPUS:-0-4,10-14,17-19}"
+
+if [[ ! -x "$DSGB10_BIN" ]]; then
+  echo "ERROR: Missing engine binary at $DSGB10_BIN — run ./scripts/build.sh first." >&2
+  exit 1
+fi
+if [[ ! -x "$ROOT/frontend/target/release/dsfront" ]]; then
+  echo "ERROR: Missing dsfront binary — run ./scripts/build.sh first." >&2
+  exit 1
+fi
+if [[ ! -f "$TOKENIZER" ]]; then
+  echo "ERROR: Missing tokenizer.json at $TOKENIZER (set TOKENIZER in launch/.env)." >&2
+  exit 1
+fi
+if [[ ! -r "$DSGB10_KEY_FILE" ]]; then
+  echo "ERROR: Missing readable API key file at $DSGB10_KEY_FILE (create one and chmod 600)." >&2
+  exit 1
+fi
+
+# Generate self-contained CPU-pinned dsfront wrapper with resolved absolute binary path
+# (service.sh copies DSGB10_FRONT_BIN into $SERVICE_DIR/bin/dsfront, so relative paths break).
+if [[ -z "${DSGB10_FRONT_BIN:-}" ]]; then
+  PINNED_WRAPPER="$ROOT/frontend/target/release/dsfront-pinned"
+  cat > "$PINNED_WRAPPER" <<EOF
+#!/usr/bin/env bash
+if command -v taskset >/dev/null 2>&1 && [[ -n "${DSFRONT_CPUS}" ]]; then
+  exec taskset -c "${DSFRONT_CPUS}" "$ROOT/frontend/target/release/dsfront" "\$@"
+else
+  exec "$ROOT/frontend/target/release/dsfront" "\$@"
+fi
+EOF
+  chmod +x "$PINNED_WRAPPER"
+  export DSGB10_FRONT_BIN="$PINNED_WRAPPER"
+fi
+
+# Distribute the 5.5 KB CF-MLP gate weights to ~/.cache/dsgb10/cfmlp_cml.bin on all 4 ranks
+# (engine/model/spec.cu expands leading ~/ per rank, supporting mixed usernames across nodes).
+if [[ "$CF_MLP" == "$CF_MLP_REMOTE" ]]; then
+  mkdir -p "$HOME/.cache/dsgb10"
+  cp -f "$CF_MLP_LOCAL" "$HOME/.cache/dsgb10/cfmlp_cml.bin"
+  for r in 1 2 3; do
+    ssh_host="$(awk -F= -v k="RANK${r}_SSH" '$1==k {print $2}' "$FLEET" | tail -n1 | tr -d '\r ')"
+    if [[ -n "$ssh_host" ]]; then
+      ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$ssh_host" "mkdir -p ~/.cache/dsgb10"
+      scp -q -o BatchMode=yes -o ConnectTimeout=10 "$CF_MLP_LOCAL" "${ssh_host}:~/.cache/dsgb10/cfmlp_cml.bin"
+    fi
+  done
+fi
+
+# --- Verified 249-key Wave 40 ST3 Champion + Blackfrost v2 production profile ---
+ENGINE_ENVS=(
+  # Serving budget, context & batch scheduling
+  DSGB10_BUDGET=1
+  DSGB10_DRAFT1=6
+  DSGB10_DRAFT_MAX=7
+  DSGB10_DRAFT_DYN=3
+  DSGB10_WIDE=640
+  DSGB10_BATCH_PREFILL=1024,4
+  DSGB10_BATCH_PREFILL_WAIT_MS=1,3,8
+  DSGB10_BATCH_GLOBAL=1
+  DSGB10_BATCH_EXISTING_COLD=1
+  DSGB10_BATCH_PE_SNAP=1
+  DSGB10_BATCH_ALLOC_V7=0
+  DSGB10_BATCH_ADAPT_BLK=0
+  DSGB10_PREFILL_ROWS=16384
+  DSGB10_UNIT_MUL=8
+  DSGB10_CLOCK_BITS=2
+  DSGB10_KEEP_EARLY_SNAPS=2
+  DSGB10_END_EARLY=1
+  DSGB10_SOLO_NET=0
+
+  # SmartThink ST3 + precision locks (AIME 60/60, Needles 24/24, 20/20 GREEN NLL, 0 loops)
+  DSGB10_THINK_EXACT=7
+  DSGB10_THINK_MINK=4
+  DSGB10_THINK_ROW0_EXACT=1
+  DSGB10_THINK_EXACT_LAYERS=0-2,37-39
+  DSGB10_THINK_SING_TAU=0.18
+  DSGB10_THINK_RENORM=1.0
+  DSGB10_THINK_OEA=2,24
+  DSGB10_THINK_EXACT_WIDE_MAXR=64
+  DSGB10_DSML_EXACT=1
+  DSGB10_BATCH_EXACT=1
+  DSGB10_NORM_EXACT=1
+  DSGB10_REUSE_EXACT=1
+  DSGB10_EXACT_SOLO=136
+  DSGB10_WIDE_EXACT=95
+  DSGB10_WIDE_EXACT_MT=2
+  DSGB10_DEC_FP4=15
+  DSGB10_DEC_FP4_SKIP=2
+  DSGB10_DEC_GATE=1
+  DSGB10_FP4_MSE=2
+  DSGB10_PF_DENSE_FP4=13
+  DSGB10_PF_WOA_FP8=1
+  DSGB10_PF_WQB_MINL=2
+  DSGB10_PF_REPLAY_FP4=0
+  DSGB10_PF_MOE_FP4=1
+  DSGB10_PF_ATTN32=3
+  DSGB10_CERT=2
+  DSGB10_CERT_FP6=1
+  DSGB10_CERT_FP4=0
+  DSGB10_CERT_GREEDY_RELAX=0
+  DSGB10_CERT_MAXR=64
+  DSGB10_K7_PROTECT=1
+
+  # Speculative decoding, Markov/CF-MLP, copy & relaxation (full K=7 without --spec-gate ratio)
+  DSGB10_HEAD4_C1=1
+  DSGB10_CF_ALPHA=1.0
+  DSGB10_CF_MLP="$CF_MLP"
+  DSGB10_CF_BATCH=1
+  DSGB10_CF_BATCH_WIDE=1
+  DSGB10_CF_TAIL=0.25,0.38
+  DSGB10_CFMLP_WARP=1
+  DSGB10_GSAMPLE=1
+  DSGB10_GCOUPLE=0.90,0.82,0.75,0.70
+  DSGB10_GCOUPLE_CF=0.835,-0.044
+  DSGB10_GATE_SEP=1
+  DSGB10_TOP2=0
+  DSGB10_RELAX=2.0
+  DSGB10_RELAX_P=0.005
+  DSGB10_RELAX_THRESH=0.05
+  DSGB10_RELAX_MAXT=0
+  DSGB10_RELAX_NOREP=2048
+  DSGB10_COPY=1
+  DSGB10_COPY_ROWS=64
+  DSGB10_COPY_SHARED=64
+  DSGB10_COPY_ENTER=32
+  DSGB10_COPY_SW=1
+  DSGB10_COPY_DELTA=1
+  DSGB10_DRAFT_FP4=127
+  DSGB10_DRAFT_W6=1
+  DSGB10_DRAFT_W6_BATCH=1
+  DSGB10_DRAFT_HEAD4_K128=1
+  DSGB10_DRAFT_TOP3=1
+  DSGB10_DRAFT_OEA_CAP=32
+  DSGB10_DRAFT_OEA_HARD=0
+  DSGB10_DRAFT_QTRUNC=0
+  DSGB10_DRAFT_AR_BULK_HC=1
+  DSGB10_DRAFT_ASYNC_MH=1
+  DSGB10_SKELETON_SAM=1
+  DSGB10_C1_PLD=1
+  DSGB10_TAGE_RAS=1
+  DSGB10_TAIL_CHAIN=1
+  DSGB10_MARKOV_CF_CHUNK64=1
+  DSGB10_MARKOV_FINAL_CF=1
+  DSGB10_MAXIMAL_VERIFY=2
+  DSGB10_MV2_FAST=1
+  DSGB10_MV2_SC=1
+  DSGB10_TREE_VERIFY=0
+  DSGB10_TREE_B1_LEAF=1
+  DSGB10_TREE_GREEDY=1
+
+  # DSpark & LM head (including 0-ULP Wave 38 FUSED_AR_MHC, WIDE_CERT, MOE_TETRIS)
+  DSGB10_HEADG=2
+  DSGB10_HEAD_GEMM=1
+  DSGB10_LMHEAD_G16=1
+  DSGB10_LMHEAD_G16_MAXR=12
+  DSGB10_FUSED_AR_MHC=1
+  DSGB10_WIDE_CERT=1
+  DSGB10_MOE_TETRIS=1
+  DSGB10_DSPARK_SKIP_ZERO=1
+  DSGB10_DSPARK_FUSE_AG=1
+  DSGB10_DSPARK_GATE_SMALL=1
+  DSGB10_DSPARK_PREP1=1
+  DSGB10_DSPARK_ACCEPT_CHUNK512=1
+  DSGB10_DSPARK_SKIP_DEAD_QNORM=1
+  DSGB10_DSPARK_W6_FUSE_QAKV=1
+  DSGB10_DSPARK_MARKOV_PKT1=1
+
+  # MoE routing, pruning & GEMM kernels
+  DSGB10_MOE_PRUNE=0.18,4,1.0,1,0
+  DSGB10_MOE_PRUNE_WIDE=0,6,0
+  DSGB10_OEA=2,24,9
+  DSGB10_FQ_RENORM=0
+  DSGB10_FQ_OEA_ADAPT=2,0.5
+  DSGB10_MOE_COMPACT=1
+  DSGB10_MOE_COMPACT_EXC=1
+  DSGB10_MOE_ROUTE_R16=1
+  DSGB10_MOE_SPLIT_ROUTE=2
+  DSGB10_MOE_RG_1W=0
+  DSGB10_MOE_UP_PRED=1
+  DSGB10_MOE_UP_2CTA=0
+  DSGB10_MOE_UP_SH_EARLY=1
+  DSGB10_MOE_UP_R16_SH_EARLY=1
+  DSGB10_MOE_UP_RG_SH_EARLY=1
+  DSGB10_MOE_UP_DSPARK_SH_EARLY=1
+  DSGB10_MOE_UP_R8_SH4=1
+  DSGB10_MOE_DOWN_1WAVE=0
+  DSGB10_MOE_DOWN_2CTA=1
+  DSGB10_MOE_DOWN_R8_2CTA=1
+  DSGB10_MOE_DOWN_R2=1
+  DSGB10_MOE_WEIGHT_EF=1
+  DSGB10_MOE_FAST_M8=3
+  DSGB10_MOE_FUSED_LPT=1
+  DSGB10_MOE_REDASYNC_STRIP=0
+  DSGB10_DENSE_WEIGHT_EF=1
+  DSGB10_LPT_UP=1
+  DSGB10_DOWN_RG32=1
+  DSGB10_ROUTER_PRE2=1
+  DSGB10_ROUTER_OEA_512=1
+  DSGB10_ROUTER_REDUX=1
+
+  # Wide / multi-user batching
+  DSGB10_WIDE_MOE_BM=32
+  DSGB10_WIDE_MOE_RG=0
+  DSGB10_WIDE_SH=1
+  DSGB10_WIDE_AR=2
+  DSGB10_WIDE_PIPE=4
+  DSGB10_WIDE_ATTN_PIPE=2
+  DSGB10_WIDE_PIPE_BLOCKS=12
+  DSGB10_WIDE_PIPE_MIN=32
+  DSGB10_WIDE_ATTN_PIPE_MIN=32
+  DSGB10_WIDE_FP4=31
+  DSGB10_WIDE_FP4_ATTN_PIPE=1
+  DSGB10_WIDE_THRESH=0.05
+  DSGB10_WIDE_ACCEPT_R16=1
+  DSGB10_WIDE_COST=21.0,2.13,60.0,0.48
+  DSGB10_WIDE_COST_V4=0
+  DSGB10_WIDE_COST_HI=65.0,0.24
+  DSGB10_WIDE_YMOE_BF16=1
+  DSGB10_WX_MOE_PIPE_R64=1
+
+  # Prefill pipeline (22,829 64K / 22,778 128K Cold at 2,200 MHz cap)
+  DSGB10_PF_TUNE=hc,small,down
+  DSGB10_PF_DP=1
+  DSGB10_PF_SH=1
+  DSGB10_PF_RSB=16,8,8
+  DSGB10_PF_MHC_PARTS=1
+  DSGB10_PF_MHC_R=16
+  DSGB10_PF_MHC_STREAM=1
+  DSGB10_PF_MHC_4W=1
+  DSGB10_PF_MOE_AT=20
+  DSGB10_PF_MOE_AT_BF16=1
+  DSGB10_PF_MOE_BF16RS=1
+  DSGB10_PF_ENGRAM_OV=1
+  DSGB10_PF_ENGRAM_DEDUP=1
+  DSGB10_PF_ENGRAM_DEFER=1
+  DSGB10_PF_IDX_BSCAN=1
+  DSGB10_PF_IDX_BMAX=1
+  DSGB10_PF_IDX_L2_BATCH=1
+  DSGB10_PF_AB_FFN=0
+  DSGB10_PF_UP_TMA_FP4=1
+  DSGB10_PF_UP_TMA_PIPE=1
+  DSGB10_PF_DOWN_REG=1
+  DSGB10_PF_DOWN_REG_DMR=0
+  DSGB10_PF_W2_DMR_FP4=0
+  DSGB10_PF_W2_EVICT=0
+  DSGB10_PF_TMA_L2P=0
+  DSGB10_PF_ZERO_CLEAR=0
+  DSGB10_PF_POST_ZERO_CLEAR=1
+  DSGB10_PF_ASYM_STRIPS=0
+  DSGB10_PF_SKIP_DOUT=1
+  DSGB10_PF_SCRATCH_ALIAS=1
+  DSGB10_PF_WQB_FUSE_ROPE_FP8=1
+  DSGB10_PF_L2SYNC=1
+  DSGB10_PF_ATTN_SKIP_EMPTY=1
+  DSGB10_PF_HQ_EVICT_FIRST=1
+  DSGB10_PF_AG4=2
+  DSGB10_PF_FP8_BM32_MAXM=64
+  DSGB10_PF_FP8_WS128=0
+  DSGB10_PF_FUSE_QNORM_FP8=1
+  DSGB10_PF_YIELD_CHUNK=0
+  DSGB10_PF_YIELD_STEPS=1
+  DSGB10_LAST_HIDDEN_REPLAY=1
+
+  # Attention, dense projections, PDL & L2 cache prefetch
+  DSGB10_D01_W6_PF=1
+  DSGB10_D04_SKIP_IDX=1
+  DSGB10_D05_SKIP_PO=1
+  DSGB10_F03_NO_SORTPOS=1
+  DSGB10_F04_PACK_KV=1
+  DSGB10_F04_CED_L20=0
+  DSGB10_HC_RES_EARLY=1
+  DSGB10_TARGET_MT2=227
+  DSGB10_WOB_MT2=2
+  DSGB10_WQB_MT2=3
+  DSGB10_WAVE48_WOA=1
+  DSGB10_WAVE48_WQA=0
+  DSGB10_WAVE48_MOEDN=0
+  DSGB10_QA_SMALL_TILE=1
+  DSGB10_QA_SMALL_MAXM=640
+  DSGB10_ATTN_COMBINE_FAST=1
+  DSGB10_ATTN_HOIST_EMPTY=1
+  DSGB10_ATTN_2CTA=1
+  DSGB10_ATTN_2CTA_MINR=80
+  DSGB10_ATTN_ELIDE=127
+  DSGB10_ATTN_E2M1X8=1
+  DSGB10_ATTN_EVICT_FIRST=1
+  DSGB10_ATTN_HPC=0
+  DSGB10_ATTN_SERIAL_SPLIT=0
+  DSGB10_IDX_EVICT_FIRST=1
+  DSGB10_PDL_ATTN_OPT=7
+  DSGB10_PDL_POST_K=1
+  DSGB10_W2_ONE_FENCE=1
+  DSGB10_KV_L2_PREFETCH=1
+  DSGB10_L2PF="d:d0=30,da=25,db=35,dh=25/c2:plan=wqa+wqb+woa+wob+gate+sh13+sh2,u1=wob,u2=wob,u3=wob,u4=sh2,w1=60,w2=30,w3=15,w3i=30,w4=35"
+  DSGB10_L2PF_TAIL=1
+  DSGB10_L2PF_WIDE_POST=1
+  DSGB10_L2_ASYM=1
+  DSGB10_L2_PERSIST_MB=1
+
+  # RoCEv2 dual-rail collectives, Engram NVMe & 3-tier idle power backoff
+  DSGB10_RING_DIRECT=2
+  DSGB10_RING_RSBAL=1
+  DSGB10_RING_FAST=0
+  DSGB10_RING_TD_FAST=1
+  DSGB10_AG_PIECE=2097152
+  DSGB10_AG_ATTN_CTA=4
+  DSGB10_AG_WIDE_COPY=1
+  DSGB10_FUSED_BULK_NOSPILL=1
+  DSGB10_FUSED_AR_512=1
+  DSGB10_ENGRAM_QD=512
+  DSGB10_ENGRAM_STREAM_SCAN=1
+  DSGB10_ENGRAM_IO_WORKERS=4
+  DSGB10_ENGRAM_HELPER_CPUS=6,7,8
+  DSGB10_ENGRAM_DRAFT_PF=0
+  DSGB10_LOW_POWER_WAITS=0
+  DSGB10_IDLE_BACKOFF_TIERS=1
+)
+
+ARGS=(
+  "--max-ctx" "$MAX_CTX"
+  "--slots" "$SLOTS"
+  "--big-slots" "$BIG_SLOTS"
+  "--draft-head4"
+  "--draft-markov8"
+  "--ring-cap" "4194304"
+  "--session-gib" "6"
+  "--session-margin-gib" "2"
+  "--engram-cache-mib" "$ENGRAM_CACHE_MIB"
+)
+
+for kv in "${ENGINE_ENVS[@]}"; do
+  ARGS+=("--setenv" "$kv")
+done
+
+export DSGB10_ENGINE_ARGS="${ARGS[*]} ${EXTRA_ENGINE_ARGS:-}"
+
+FRONT_ARGS=(
+  "--tokenizer" "$TOKENIZER"
+  "--model-name" "$MODEL_NAME"
+  "--encoding" "1214"
+  "--prediction"
+  "--max-image-rows-in-flight" "40000"
+  "--top-p" "1.0"
+  "--thinking-reserve" "8192"
+  "--thinking-reserve-min" "2048"
+  "--thinking"
+  "--effort" "100"
+  "--max-tokens" "$MAX_CTX"
+)
+[[ -n "$VISION_ADDR" ]] && FRONT_ARGS+=("--vision-addr" "$VISION_ADDR")
+export DSGB10_FRONT_ARGS="${FRONT_ARGS[*]} ${EXTRA_FRONT_ARGS:-}"
+
+echo "Starting DeepSeek-V4.1-Flash-1214 (Wave 40 ST3 Champion + Blackfrost v2)"
+echo "  Fleet    : $FLEET"
+echo "  Engine   : $DSGB10_BIN"
+echo "  Frontend : $DSGB10_FRONT_BIN"
+echo "  Listen   : $DSGB10_ADDR:$DSGB10_PORT"
+echo "  Model    : $MODEL_NAME (MAX_CTX=$MAX_CTX, SLOTS=$SLOTS/$BIG_SLOTS)"
+
+exec "$ROOT/engine/server/service.sh" start

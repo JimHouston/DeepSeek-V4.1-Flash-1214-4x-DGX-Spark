@@ -1,0 +1,30 @@
+# Secrets, keys, and local cluster config
+.env
+launch/.env
+fleet.conf
+fleet-v2.conf
+*api-key*
+*.key
+*.pem
+*.pub
+id_rsa*
+id_ed25519*
+
+# Build directories
+engine/build/
+frontend/target/
+scripts/blackfrost_v2/build/
+
+# Weights, binary blobs, runtime state, and logs
+*.dsw
+*.bin
+!data/cfmlp_cml.bin
+*.so
+*.o
+*.a
+*.log
+*.sock
+front.table
+__pycache__/
+*.pyc
+.DS_Store

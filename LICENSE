@@ -1,0 +1,60 @@
+MIT License (with MITNC-1.0 Notice for Bonelli-Derived Engine Kernels)
+
+Copyright (c) 2026 artik777
+
+This repository includes modified C++/CUDA engine (`engine/`), Rust frontend
+(`frontend/`), and gate weights (`data/cfmlp_cml.bin`) derived from the
+MIT-licensed `dsgb10` / `pico-dgx-ds4` codebase:
+  Copyright (c) 2026 Andy Shu
+
+Portions and kernel/serving optimizations adapted from MIT-licensed
+`knapcio/ds41-fast` (including LMHEAD_G16, MoE-TETRIS, AG_WIDE_COPY,
+ROUTER_REDUX, and optional SAM/Y-Tree/HFD modules):
+  Copyright (c) 2026 ds41-fast contributors
+
+Portions of `engine/` (`engine/model/w38_fused_ar_mhc.cuh` — `FUSED_AR_MHC`,
+and the `WIDE_CERT` section of `engine/kernels/w38_c32_kernels.cuh`) are
+ported from `bonellisystems/DeepSeek-V4.1-1214-Flash-Pico-4x-DGX-Spark`:
+  Copyright (c) 2026 Bonelli Systems
+  Licensed under MIT + NO CLAUDE License (MITNC-1.0) — see
+  `THIRD_PARTY_LICENSES/MITNC-1.0-Bonelli.txt`. In compliance with Section 1
+  (Notice and Flow-Down) of MITNC-1.0, those portions and any derivative work
+  incorporating them remain subject to Section 2 of MITNC-1.0.
+
+Original scripts (`launch/`, `scripts/`), configuration templates (`config/`,
+`fleet/`), documentation (`README.md`, `docs/`, `CREDITS.md`), and the
+`frontend/` Rust crate (which contains zero Bonelli-derived code) are licensed
+under the standard MIT License below:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+ADDITIONAL THIRD-PARTY NOTICES
+
+1. `engine/kernels/prefill_fp8_ws128.cuh` (optional kernel, disabled by default
+   via `DSGB10_PF_FP8_WS128=0`) acknowledges the Aldrise v2.0.1 WS128 S3 design
+   under the Apache License 2.0.
+2. `engine/kernels/l2pf.cu` acknowledges the paced L2 prefetch concept from
+   `bertholomus/TensorFold` and `sudoingX/dgx-spark-deepseek-v41` (Apache-2.0).
+3. Model weights and external benchmark suites are NOT distributed here and
+   remain subject to their respective upstream licenses:
+   - DeepSeek-V4.1-Flash-1214 weights: DeepSeek-AI upstream license
+   - Blackfrost-Research DERISKED-FP8 v2 weights: Blackfrost Research terms
+   - RigMark / RigMark Quality / SparkModelBench: OpenFaaS Ltd / Enntity licenses

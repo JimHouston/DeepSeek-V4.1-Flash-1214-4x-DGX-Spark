@@ -1,0 +1,24 @@
+# Optional systemd user service unit for boot-enabled 4x DGX Spark serving.
+# Copy to ~/.config/systemd/user/deepseek-v41-flash.service, adjust %h/repo path, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now deepseek-v41-flash.service
+[Unit]
+Description=DeepSeek-V4.1-Flash-1214 (Blackfrost v2 · Wave 36B-fix) TP4 on 4x DGX Spark
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=forking
+WorkingDirectory=%h/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark
+PIDFile=%h/deepseek-1214-derisked/data/service/run/supervisor.pid
+ExecStart=%h/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/launch/start.sh
+ExecStop=%h/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/launch/stop.sh
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=16min
+TimeoutStopSec=150s
+KillMode=control-group
+
+[Install]
+WantedBy=default.target
