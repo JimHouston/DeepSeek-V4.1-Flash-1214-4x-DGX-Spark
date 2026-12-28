@@ -231,6 +231,9 @@ __device__ __forceinline__ float mv_read_q_tree(const MaximalDraftCtx& mctx, con
   return mctx.solo_dl_f32[(size_t)q_slot * kVocabPart + idx];
 }
 
+// W41_INCLUDE_EXACT_TRUNC
+#include "model/w41_exact_trunc.cuh"
+
 struct alignas(16) TreeP2APkt {
   ResCand root_res;    // 16 B: rank's z_res^(0) & fallback Gumbel winner of p^(1)
   ResCand b1_cont;     // 16 B: rank's Branch-1 depth-1 continuation residual (if k1 >= 2)
@@ -334,6 +337,18 @@ k_sample_tree_phase2(comm::DevChannel ch, const float* logits, int vocab0, const
         const int id = g_mv_ui[row_b][i];
         if (id >= vocab0 && id < vocab0 + kVocabPart) {
           step_v(g_mv_uv[row_b][i], mv_read_q_tree(mctx, dl_tree, q_slot, id - vocab0), id - vocab0);
+        }
+      }
+    } else if (keep < 0) {
+      // W41_TREE_PHASE2_KEEP_NEG: exact threshold support for |S| > 256 or tie-split
+      const uint32_t tau_ord = g_mv_tau_ord[row_b];
+      const int32_t id_cut = g_mv_id_cut[row_b];
+      const float* lp_row = logits + (size_t)row_b * kVocabPart;
+      for (int idx = t; idx < kVocabPart; idx += kThreads) {
+        const float lp_v = lp_row[idx];
+        const int id = vocab0 + idx;
+        if (w41_in_support(lp_v, id, tau_ord, id_cut)) {
+          step_v(lp_v, mv_read_q_tree(mctx, dl_tree, q_slot, idx), idx);
         }
       }
     } else {
@@ -486,6 +501,10 @@ k_sample_tree_phase2(comm::DevChannel ch, const float* logits, int vocab0, const
         for (int i = 0; i < keep0; ++i)
           if (g_mv_ui[0][i] == tok_id) return expf(g_mv_uv[0][i] * invT - logZp0);
         return 0.f;
+      }
+      if (keep0 < 0) {
+        // W41_TREE_PHASE2_EVAL_P0
+        if (!w41_in_support(lp_v, tok_id, g_mv_tau_ord[0], g_mv_id_cut[0])) return 0.f;
       }
       return lp_v > -INFINITY ? expf(lp_v * invT - logZp0) : 0.f;
     };
@@ -1025,6 +1044,19 @@ k_sample_maximal_phase2(comm::DevChannel ch, const float* logits, int vocab0, co
                   step_res(lp_v, lq_v, id - vocab0);
                 }
               }
+            } else if (keep < 0) {
+              // W41_MV_PHASE2_KEEP_NEG: exact threshold support for |S| > 256 or tie-split
+              const uint32_t tau_ord = g_mv_tau_ord[b];
+              const int32_t id_cut = g_mv_id_cut[b];
+              const float* lp_row = logits + (size_t)b * kVocabPart;
+              for (int idx = t; idx < kVocabPart; idx += kThreads) {
+                const float lp_v = lp_row[idx];
+                const int id = vocab0 + idx;
+                if (w41_in_support(lp_v, id, tau_ord, id_cut)) {
+                  const float lq_v = mv_read_q(mctx, is_batch, en, depth, idx);
+                  step_res(lp_v, lq_v, idx);
+                }
+              }
             } else if constexpr (Fast) {
               // R3-MV2-FAST: 128-bit vectorized loads for BOTH target logits and draft q logits (float4 / uint4).
               const float4* l4 = reinterpret_cast<const float4*>(logits + (size_t)b * kVocabPart);
@@ -1288,7 +1320,8 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
                                                      float qtrunc = 0.f, bool sample_compact = true,
                                                      const void* head_parts = nullptr, int head_part_ctas = 0,
                                                      attn::TreeDevMeta* tree = nullptr,
-                                                     const float* dl_tree = nullptr) {
+                                                     const float* dl_tree = nullptr,
+                                                     bool exact_trunc = true) {  // W41_KSAMPLE_PARAM
   // fq: relax_run = k | g << 8. k (DSGB10_FQ_RELAX_RUN): a relax-accepted draft stands only when at least k drafts after
   // it are accepted in the same step, else the step ends at its row with the row's own token. g (DSGB10_FQ_RELAX_COPY):
   // no relaxed accept whose draft and the g - 1 drafts after it already occur in the NOREP history.
@@ -1725,16 +1758,22 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
       int tok = Mi;
       float val = M, lp = M * invT - logZ;
       uint32_t fl = 0;
+      // W41_KSAMPLE_CERTIFY: prove global top-k/top-p completeness; trigger exact distributed fallback on overflow.
+      bool need_exact_trunc = false;
       if (!greedy && (!trunc || nu == 0)) {  // Gumbel-max over the whole vocabulary
         float g = -INFINITY, gl = 0.f;
         int gi = INT_MAX;
         for (int r = 0; r < kRanks; ++r)
           if (better(all_[r].gv, all_[r].gi, g, gi)) g = all_[r].gv, gi = all_[r].gi, gl = all_[r].gl;
         if (gi < INT_MAX) tok = gi, val = g, lp = gl * invT - logZ;
-        if (trunc) fl |= kSampApprox;
+        if (trunc) {
+          fl |= kSampApprox;
+          if (exact_trunc) need_exact_trunc = true;
+        }
       } else if (trunc) {  // temperature -> top-k -> top-p over the union, one uniform from (seed, position)
         int exact = 0;
         while (exact < nu && uv[exact] > tx) ++exact;
+        const bool all_in = (tx == -INFINITY);
         int K = nu;
         if (top_k > 0 && top_k < K) K = top_k;
         float lz = logZ;
@@ -1745,14 +1784,26 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
         }
         int keep = K;
         float cum = 0.f;
+        bool reached = false;
         for (int i = 0; i < K; ++i) {
           cum += expf(uv[i] * invT - lz);
           if (cum >= sp.top_p) {
             keep = i + 1;
+            reached = true;
             break;
           }
         }
-        if (keep > exact) fl |= kSampApprox;
+        bool cert_ok = false;
+        if (top_k > 0) {
+          const int K_tgt = min(top_k, kVocab);
+          cert_ok = (exact >= K_tgt) || (all_in && nu >= K_tgt);
+        } else {
+          cert_ok = reached && (keep <= exact || all_in);
+        }
+        if (!cert_ok) {
+          fl |= kSampApprox;
+          if (exact_trunc) need_exact_trunc = true;
+        }
         int pick = keep - 1;
         if (gum) {
           // couple: the Gumbel-max winner among the kept tokens uv[0 .. keep): token i wins with probability
@@ -1847,6 +1898,15 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
         g_mv_logZfull[b] = logZ;
         g_mv_keep[b] = mv_keep;
       }
+      // W41_KSAMPLE_HANDOFF: unconditionally write g_trunc_need[b] (CUDA Graph replay safe)
+      g_trunc_need[b] = need_exact_trunc ? 1 : 0;
+      if (need_exact_trunc) {
+        g_trunc_M[b] = M;
+        g_trunc_logZ[b] = logZ;
+        g_trunc_max_row[b] = max_row_c ? 1 : 0;
+        g_trunc_d[b] = has_next_draft ? in->tokens[next_row_c] : -1;
+        g_trunc_dl[b] = max_row_c ? g_mv_dl[b] : -INFINITY;
+      }
       const int tok0 = tok;  // fq: the row's own token, for DSGB10_FQ_RELAX_RUN
       const float val0 = val, lp0 = lp;
       bool rx = false;
@@ -1854,7 +1914,7 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
       // token when within the relax floor and passing the per-slot NOREP trigram + bigram-32 guard
       const float eff_relax = is_batch ? relax_b : relax;
       const float eff_lpmin = is_batch ? lpmin_b : lpmin;
-      const bool relax_row = !force_exact && !max_row_c && !tree_c && eff_relax > 0.f && (greedy || (relax_maxt > 0.f && T <= relax_maxt));
+      const bool relax_row = !need_exact_trunc && !force_exact && !max_row_c && !tree_c && eff_relax > 0.f && (greedy || (relax_maxt > 0.f && T <= relax_maxt));
       if (relax_row && has_next_draft && (!greedy || tok == Mi)) {
         float D = -INFINITY;
         for (int r = 0; r < kRanks; ++r) D = fmaxf(D, all_[r].dl);
@@ -1995,6 +2055,19 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
     int nt = 0;  // the most of any session's
     for (int i = 0; i < min(in->nsess, kMaxSess); ++i) nt = max(nt, min(max(in->samp[i].n_top, 0), kTopLogprobs));
     o.n_top = nt;
+    // W41_KSAMPLE_DEFER: all 4 ranks agree deterministically on g_trunc_need[0..R-1]
+    bool any_trunc_ov = false;
+    if (exact_trunc) {
+      for (int i = 0; i < R; ++i) {
+        if (g_trunc_need[i]) { any_trunc_ov = true; break; }
+      }
+    }
+    g_trunc_any = any_trunc_ov ? 1 : 0;
+    if (any_trunc_ov) {
+      __threadfence();
+      if (mv2_fast) pdl_launch_dependents();
+      return;
+    }
     const int spec = ss ? in->spec : kSpecOff;
     if (spec == kSpecOff) {
       if (dsml_state) {
@@ -2502,13 +2575,24 @@ void sample_fused(const comm::DevChannel& ch, const float* logits, int vocab0, c
   attn::TreeDevMeta* tcur =
       (tree_verify_enabled() && ss && max_rows <= kLowRows) ? static_cast<attn::TreeDevMeta*>(tree_rt().cur) : nullptr;
   const float* dl_tree = tcur ? tree_rt().dl_tree : nullptr;
+  static const bool exact_trunc_on = [] {
+    const char* e = getenv("DSGB10_EXACT_TRUNC");
+    const bool v = !e || atoi(e) != 0;
+    fprintf(stderr, "sample: DSGB10_EXACT_TRUNC=%d (Wave 41 100%% exact complete top-k/top-p + MV2 fallback, 0-ULP fast path)\n", v ? 1 : 0);
+    return v;
+  }();
   auto run = [&]<int RB>() {
     if (kBytes<RB> > ch.cap) die("sample: %u bytes exceed the channel's %u", kBytes<RB>, ch.cap);
     attn::launch(k_sample<RB>, dim3(sample_grid<RB>()), dim3(kThreads), 0, s, true, ch, logits, vocab0, in, ctl, outs, fb,
                  counter, ss, relax, lpmin, relax_maxt, relax_tgap, norep, relax_b, lpmin_b, dstate, dsml_exact,
                  think_guard, think_gap, think_lpmin, relax_delta, relax_run, mctx, max_mode, mv2_fast, draft_qtrunc,
                  sample_compact, head_parts, head_part_ctas, (RB == kLowRows) ? tcur : nullptr,
-                 (RB == kLowRows) ? dl_tree : nullptr);
+                 (RB == kLowRows) ? dl_tree : nullptr, exact_trunc_on);
+    if (exact_trunc_on) {
+      // W41_LAUNCH_EXACT_TRUNC: 1-CTA fast-skip (~1 us when g_trunc_any==0), full-vocab exact radix fallback when overflow
+      attn::launch(k_sample_exact_trunc, dim3(1), dim3(kThreads), 0, s, true, ch, logits, vocab0, in, outs, fb, ss,
+                   norep, dstate, mctx, max_mode, mv2_fast);
+    }
     if (max_mode > 0) {
       if (mv2_fast)
         attn::launch(k_sample_maximal_phase2<RB, true>, dim3(sample_grid<RB>()), dim3(kThreads), 0, s, true, ch, logits,

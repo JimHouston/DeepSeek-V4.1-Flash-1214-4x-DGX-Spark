@@ -136,6 +136,8 @@ fn serve(args: &[String]) {
         default_top_p: parse_opt(args, "--top-p", 0.95f32),
         loop_guard: if args.iter().any(|a| a == "--no-loop-guard") { None } else { Some(Default::default()) },
         thinking_reserve_min: parse_opt(args, "--thinking-reserve-min", 0u32),
+        // W41_RESERVE_TOOLS_CLI
+        thinking_reserve_tools_min: parse_opt(args, "--thinking-reserve-tools-min", 0u32),
         tokenize_threads: parse_opt(args, "--tokenize-threads", 8usize).max(1),
         dump_dir: opt(args, "--dump-dir").map(Into::into),
         hold: std::time::Duration::from_secs(parse_opt(args, "--hold-s", 600u64)),

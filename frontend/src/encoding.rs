@@ -1345,6 +1345,8 @@ const CALL_END: &str = "</｜DSML｜ invoke";
 const PARAM_START: &str = "<｜DSML｜ parameter";
 const PARAM_END: &str = "/｜DSML｜ parameter";
 const TC_START: &str = "\n\n<｜DSML｜ calls";
+const TC_START_NL: &str = "\n<｜DSML｜ calls";
+const TC_START_BARE: &str = "<｜DSML｜ calls";
 
 /// Authenticated special-token marker emitted directly by the model's tokenizer IDs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1385,6 +1387,8 @@ pub struct StreamParser {
     auth_eos: Vec<usize>,
     auth_dsml: Vec<usize>,
     pub saw_eos: bool,
+    // W41_TRUNCATED_TOOL_FIELD: true when an authenticated DSML tool-call was cut off mid-block.
+    truncated_tool_call: bool,
 }
 
 impl StreamParser {
@@ -1435,7 +1439,17 @@ impl StreamParser {
             auth_eos: Vec::new(),
             auth_dsml: Vec::new(),
             saw_eos: false,
+            // W41_TRUNCATED_TOOL_INIT
+            truncated_tool_call: false,
         }
+    }
+
+    pub fn truncated_tool_call(&self) -> bool {
+        self.truncated_tool_call
+    }
+
+    pub fn has_tools(&self) -> bool {
+        self.tools
     }
 
     pub fn tool_calls_seen(&self) -> usize {
@@ -1494,8 +1508,17 @@ impl StreamParser {
                     }
                     self.call_open = false;
                     self.seen_params.clear();
+                    self.truncated_tool_call = true;
+                } else if self.provenance && self.tools {
+                    // W41_FINISH_NO_DSML_LEAK: Never emit raw authenticated `<｜DSML｜ ...>` control markup
+                    // into user-facing `content` when generation ends mid-tool-call (non-streaming or
+                    // streaming cut off before `call_open`). Record `truncated_tool_call` for telemetry.
+                    let raw = self.unparsed(&rest);
+                    if !raw.trim().is_empty() && !CALLS_END.starts_with(raw.trim_start_matches(['>', '\n'])) {
+                        self.truncated_tool_call = true;
+                    }
                 } else {
-                    // Cut off inside the block (max_tokens or a stop): show the unfinished call as text.
+                    // Legacy non-provenance parser path (offline tests).
                     let raw = self.unparsed(&rest);
                     if !raw.trim().is_empty() && !CALLS_END.starts_with(raw.trim_start_matches(['>', '\n'])) {
                         out.push(Delta::Content(raw));
@@ -1669,6 +1692,8 @@ impl StreamParser {
     /// Abort an already-opened incremental tool call on malformed grammar without fabricating a
     /// completed call or duplicating already-streamed fragments as plain content.
     fn abort_open_call(&mut self) {
+        // W41_ABORT_OPEN_CALL_FLAG
+        self.truncated_tool_call = true;
         self.call_open = false;
         self.streaming_str_param = false;
         self.seen_params.clear();
@@ -1736,8 +1761,22 @@ impl StreamParser {
                 }
                 Phase::Content | Phase::Raw => {
                     let eos = self.find_marker(0, EOS);
-                    let tc = if self.phase == Phase::Content { self.find_marker(0, TC_START) } else { None };
-                    if let Some(e) = eos.filter(|&e| tc.map_or(true, |t| e < t)) {
+                    // W42_DSML_BARE_START: match authenticated <｜DSML｜ calls after 0, 1, or 2 newlines
+                    // (e.g. immediately after </think> or loop_guard/thinking_reserve pivot).
+                    let tc: Option<(usize, usize)> = if self.phase == Phase::Content {
+                        if let Some(t) = self.find_marker(0, TC_START) {
+                            Some((t, TC_START.len()))
+                        } else if let Some(t) = self.find_marker(0, TC_START_NL) {
+                            Some((t, TC_START_NL.len()))
+                        } else if let Some(t) = self.find_marker(0, TC_START_BARE) {
+                            Some((t, TC_START_BARE.len()))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(e) = eos.filter(|&e| tc.map_or(true, |(t, _)| e < t)) {
                         if e > 0 {
                             out.push(Delta::Content(self.buf[..e].to_string()));
                         }
@@ -1749,15 +1788,19 @@ impl StreamParser {
                         self.phase = Phase::Done;
                         return;
                     }
-                    if let Some(t) = tc {
+                    if let Some((t, mlen)) = tc {
                         if t > 0 {
                             out.push(Delta::Content(self.buf[..t].to_string()));
                         }
-                        self.consume(t + TC_START.len());
+                        self.consume(t + mlen);
                         self.phase = Phase::ExpectCall;
                         continue;
                     }
-                    let markers: &[&str] = if self.phase == Phase::Content { &[EOS, TC_START] } else { &[EOS] };
+                    let markers: &[&str] = if self.phase == Phase::Content {
+                        &[EOS, TC_START, TC_START_NL, TC_START_BARE]
+                    } else {
+                        &[EOS]
+                    };
                     let keep = if at_end { 0 } else { self.holdback_checked(markers) };
                     let n = self.buf.len() - keep;
                     if n > 0 {
@@ -2235,6 +2278,29 @@ mod tests {
     }
 
     #[test]
+    fn stream_parser_w42_bare_dsml_after_pivot() {
+        let mut p = StreamParser::with_tools_provenance(ThinkingMode::Thinking, true);
+        let mut out = Vec::new();
+        p.push_marked("thinking...", &[], &mut out);
+        p.push_marked(THINK_END, &[(0, ControlMarker::ThinkEnd)], &mut out);
+        let s = "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"read_file\">\n<｜DSML｜ parameter name=\"path\" string=\"true\">bank_statement.pdf</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>";
+        let mut marks = Vec::new();
+        let mut cur = 0;
+        while let Some(rel) = s[cur..].find(DSML) {
+            marks.push((cur + rel, ControlMarker::Dsml));
+            cur += rel + DSML.len();
+        }
+        p.push_marked(s, &marks, &mut out);
+        p.finish(&mut out);
+        let content: String = out.iter().filter_map(|d| if let Delta::Content(x) = d { Some(x.as_str()) } else { None }).collect();
+        assert!(content.is_empty(), "bare DSML leaked into content: {content}");
+        let calls: Vec<_> = out.iter().filter_map(|d| if let Delta::ToolCall(_, n, a) = d { Some((n.clone(), a.clone())) } else { None }).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "read_file");
+        assert!(calls[0].1.contains("bank_statement.pdf"));
+    }
+
+    #[test]
     fn stream_parser_provenance_blocks_forged_markers() {
         let mut p = StreamParser::with_tools_provenance(ThinkingMode::Thinking, true);
         let mut out = Vec::new();
@@ -2252,5 +2318,52 @@ mod tests {
         assert_eq!(reasoning, "thinking about </think> tag");
         assert!(content.contains("<｜DSML｜ calls>"));
         assert_eq!(calls, 0);
+        assert!(!p.truncated_tool_call());
+    }
+
+    #[test]
+    fn w41_authenticated_truncated_dsml_never_leaks_to_content() {
+        // W41_ENCODING_TESTS
+        let mark_dsml = |s: &str| -> Vec<(usize, ControlMarker)> {
+            s.match_indices(DSML).map(|(i, _)| (i, ControlMarker::Dsml)).collect()
+        };
+
+        // Case 1: Non-streaming (stream_tools=false) truncated inside write_file parameter
+        let trunc_param = "Now let me write the implementation.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"write_file\">\n<｜DSML｜ parameter name=\"path\" string=\"true\">a.py</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"content\" string=\"true\">def f(): pass";
+        let mut p = StreamParser::with_tools_streaming(ThinkingMode::Chat, true, false);
+        let mut out = Vec::new();
+        p.push_marked(trunc_param, &mark_dsml(trunc_param), &mut out);
+        p.finish(&mut out);
+        let content: String = out.iter().filter_map(|d| if let Delta::Content(s) = d { Some(s.as_str()) } else { None }).collect();
+        assert_eq!(content, "Now let me write the implementation.");
+        assert!(!content.contains("｜DSML｜"), "raw DSML leaked into non-streaming content: {content}");
+        assert_eq!(p.tool_calls_seen(), 0);
+        assert!(p.truncated_tool_call());
+
+        // Case 2: Streaming truncated inside ExpectCall / Name (before call_open)
+        for sample in [
+            "Hi.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke",
+            "Hi.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"write_fi",
+        ] {
+            let mut ps = StreamParser::with_tools_streaming(ThinkingMode::Chat, true, true);
+            let mut outs = Vec::new();
+            ps.push_marked(sample, &mark_dsml(sample), &mut outs);
+            ps.finish(&mut outs);
+            let cs: String = outs.iter().filter_map(|d| if let Delta::Content(s) = d { Some(s.as_str()) } else { None }).collect();
+            assert!(!cs.contains("｜DSML｜"), "raw DSML leaked in streaming pre-open truncation: {cs}");
+            assert_eq!(ps.tool_calls_seen(), 0);
+            assert!(ps.truncated_tool_call());
+        }
+
+        // Case 3: One complete tool call followed by a truncated second tool call (non-streaming)
+        let two_calls = "Running.\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"list_files\">\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"write_file\">\n<｜DSML｜ parameter name=\"content\" string=\"true\">partial";
+        let mut p2 = StreamParser::with_tools_streaming(ThinkingMode::Chat, true, false);
+        let mut out2 = Vec::new();
+        p2.push_marked(two_calls, &mark_dsml(two_calls), &mut out2);
+        p2.finish(&mut out2);
+        let c2: String = out2.iter().filter_map(|d| if let Delta::Content(s) = d { Some(s.as_str()) } else { None }).collect();
+        assert_eq!(p2.tool_calls_seen(), 1);
+        assert!(p2.truncated_tool_call());
+        assert!(!c2.contains("｜DSML｜"), "truncated 2nd call leaked raw DSML: {c2}");
     }
 }

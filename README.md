@@ -1,18 +1,17 @@
-# DeepSeek-V4.1-Flash-1214 on 4× NVIDIA DGX Spark (Wave 40 ST3 Champion + Blackfrost v2 · `60/60` AIME · `165.5` Code · `121.8` Prose · `22.8K` Prefill)
+# DeepSeek-V4.1-Flash-1214 on 4× NVIDIA DGX Spark (Wave 42B ST3 Champion + Blackfrost v2 · `100.0` SparkIndex · `12/12` RigMark ×6 · `365+` C8 · `60/60` AIME)
 
-> **Verified Production Release (`Wave 40 ST3 Champion + Blackfrost v2`, CUDA `13.5.79`, GPU strictly locked at `2,200 MHz` / CPU `1,800 MHz`, `0/0/0/0` XID):**
-> - 🏆 **`60 / 60` AIME 2025 + AIME 2026 (100%)** (`370.4 tok/s` AIME25 / `277.1 tok/s` AIME26) · **`24 / 24` 2-hop Needles** (`36.21 s`)
-> - 🏆 **`20.0 / 20.0 GREEN` Prompt NLL Fidelity** (`1.29122` short / `0.56128` 32K / `0.87376` overall, `ppl 2.40`, `0` non-finite)
-> - 🏆 **`74 / 75` qeval (`0` HTTP 500s, `335.2 tok/s`)** · **`162 / 164` HumanEval (`356.5 tok/s`, 4× B300 FP8 parity)** · **`11 / 12` RigMark Quality (`0` loops, `0` DSML leaks)**
-> - 🏆 **`165.50` Code (`30.55 s`)** · **`121.75` Prose (`12.81 s`)** · **`277.84` Structured (`1.82 s`)** · **`315.45` `code_T0_noThink`**
-> - 🏆 **`C=1 117.8` (`129.0/str`)** · **`C=2 154.7`** · **`C=4 221.8` (peak `232.1`)** · **`C=8 291.9` (peak `305.7`)** · **Staggered C4 `9.24 s`** (best `9.23 s`)
-> - 🏆 **Cold Prefill:** **`32K 22,266`** · **`64K 22,829`** · **`128K 22,778` (`5.75 s`)** · **`256K 22,294` (`11.76 s`)** · Warm replay **`10–20 ms`**
+> **Verified Production Release (`v1.1.0` · `Wave 42B ST3 Champion + Blackfrost v2`, CUDA `13.5.79`, GPU strictly locked at `2,200 MHz` / CPU `1,800 MHz`, `0/0/0/0` XID):**
+> - 🏆 **SparkModelBench Protocol 5 (`suite 682a9f7`, SparkIndex 2.3 = `100.0 / 100` [`99.9604`]):** **ALL 6 PILLARS AT FULL SCORE** — **`25.0/25.0` Quality (`12/12` RigMark)** · **`20.0/20.0` Fidelity+Needles (`24/24`)** · **`20.0/20.0` Staggered C4 (`9.02–9.24 s`)** · **`15.0/15.0` Prefill (`22.9K`)** · **`12.0/12.0` Decode (`166–171` Code / `121–131` Prose / `265–278` Struct)** · **`8.0/8.0` Concurrency (`355.8–367.4` C8!)**
+> - 🏆 **6 / 6 Consecutive Independent SMB P5 Passes:** **`72 / 72` RigMark Quality (100.0%)** (`statement-redact` PASS 6/6 after `dsfront` `TC_START_BARE` fix) · **`144 / 144` 2-Hop Needles (100.0%)** · **`0` loops**, **`0` raw DSML leaks**, **`0` HTTP 500s**
+> - 🏆 **3 / 3 Full Production Quality Waves (live `:18888`):** **`15 / 15` Session Correctness** · **`74 / 75` qeval ×3** (`math 42/42`, `404.9 tok/s`) · **`163 / 164` median HumanEval** (`488/492 = 99.2%`) · **`90 / 90` AIME 2025 (100.0%, up to `427.5 tok/s`)** · **`89 / 90` AIME 2026 (median `30/30`)**
+> - 🏆 **Cold Concurrency (`cached=0`, `2,200 MHz`):** **`C=4 232.0–238.1 tok/s`** · **`C=8 355.8–367.4 tok/s`** (`+21..32 tok/s` faster than previous C8 leaderboard anchor!) · **Staggered C4 `9.02–9.24 s`**
+> - 🏆 **Cold Prefill:** **`8K 18,353`** · **`32K 22,304`** · **`64K 22,941`** · **`128K 22,925`** · **`256K 22,510`** · Warm replay **`10–23 ms`** (up to `15.5M tok/s`)
 > - ⚡ **`7.9–9.0 W` GPU / `1%` CPU per node at idle** (3-tier idle backoff, `0.00%` active latency impact)
 
 This is a **complete, self-contained, reproducible release** for serving `DeepSeek-V4.1-Flash-1214` (552B MoE + 96 GiB NVMe Engram, `1M` context, `64` slots) on a switched **4× NVIDIA DGX Spark (GB10 `sm_121a`)** TP4 cluster over dual-rail 400G RoCEv2. It includes:
-- Full C++/CUDA `sm_121a` engine (`engine/`, `0 STACK / 0 SPILLS`) with `TreeHostOut.seq` C=32 fix, `PDL samp_ctr RaceLock`, 0-ULP `FUSED_AR_MHC`, `WIDE_CERT`, `MOE_TETRIS`, `LMHEAD_G16`, plus `dsw_convert` & `engram_pack`
-- Full Rust OpenAI/Anthropic frontend (`frontend/`, `dsfront`) with `/v1/completions` echo/logprobs, `/tokenize`, `/detokenize`, and **word-trigram soft-loop `</think>` pivot** (`0` loops, `0` DSML leaks)
-- Bundled 5.5 KB CF-MLP gate (`data/cfmlp_cml.bin`), one-command `./scripts/build.sh`, clean `./launch/start.sh` with all **249 verified Wave 40 flags**, 1 GB Blackfrost v2 HTTP Range `CRC32C` weight patcher (`scripts/blackfrost_v2/`), 46-second 5-pillar screening harness (`scripts/microtest_5pillar.py`), complete benchmark receipts (`results/`), and our full **40-wave optimization & negative-results chronology ([`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md))**.
+- Full C++/CUDA `sm_121a` engine (`engine/`, `0 STACK / 0 SPILLS`) with **Wave 42B 0-ULP 1-phase `FUSED_AR_MHC` Attn→FFN up to `R=48` (`W42_FUSED_ATTN_MAXR=48`)**, **batch `last_hidden` exact-hit replay preservation (`W42_BATCH_LH_REPLAY=1` + `BATCH_EXISTING_COLD=2`)**, 0-ULP `BATCH_ADAPT_BLK=1` + `DRAFT1=4` + `ENGRAM_DRAFT_PF=1`, **Wave 41 Exact Complete Top-k/Top-p + MV2 (`w41_exact_trunc.cuh`, `EXACT_TRUNC=1`)**, `TreeHostOut.seq` C=32 fix, `PDL samp_ctr RaceLock`, `WIDE_CERT`, `MOE_TETRIS`, `LMHEAD_G16`, plus `dsw_convert` & `engram_pack`
+- Full Rust OpenAI/Anthropic frontend (`frontend/`, `dsfront`, **98/98 `cargo test` PASS**) with `/v1/completions` echo/logprobs, `/tokenize`, `/detokenize`, **Wave 42B `TC_START_BARE`/`TC_START_NL` fix** for authenticated `<｜DSML｜ calls>` after `</think>` / `thinking_reserve` pivots, **Zero Raw DSML Leakage**, **LoopGuard V3**, and `--thinking-reserve-tools-min 4096`
+- Bundled 5.5 KB CF-MLP gate (`data/cfmlp_cml.bin`), one-command `./scripts/build.sh`, clean `./launch/start.sh` with all verified Wave 42B flags, 1 GB Blackfrost v2 HTTP Range `CRC32C` weight patcher (`scripts/blackfrost_v2/`), 46-second 5-pillar screening harness (`scripts/microtest_5pillar.py`), complete Protocol 5 benchmark receipts (`results/`), and our full **42-wave optimization & negative-results chronology ([`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md))**.
 
 > **Upstream Lineage & Licensing:** Built on the MIT-licensed C++/CUDA `dsgb10` / Pico v2 engine and `dsfront` frontend created by **Andy Shu (`@blaesus`)** and **Patrick Moorhead (`@Picom-code`)**, with MIT-licensed optimizations adapted from **knapcio** (`ds41-fast`) and **MiaAI-Lab**, and 0-ULP `FUSED_AR_MHC` / `WIDE_CERT` kernels ported from **Bonelli Systems** (`MITNC-1.0` — full license & Section 2 flow-down preserved in [`THIRD_PARTY_LICENSES/MITNC-1.0-Bonelli.txt`](THIRD_PARTY_LICENSES/MITNC-1.0-Bonelli.txt)), running on **Blackfrost Research** Curvature-Weighted DWM v2 weights over the **DeepSeek-AI** base model. See [`CREDITS.md`](CREDITS.md) and [`LICENSE`](LICENSE).
 
@@ -25,57 +24,53 @@ This is a **complete, self-contained, reproducible release** for serving `DeepSe
 | **Hardware** | 4× NVIDIA DGX Spark (`GB10 sm_121a`, 128 GB unified memory per node, 512 GB total) |
 | **Interconnect** | Switched dual-rail 200G+200G (400G) RoCEv2 (`DSGB10_RING_DIRECT=2`, `DSGB10_RING_RSBAL=1`, `--ring-cap 4194304`) |
 | **Clock Policy** | **Strictly capped at `GPU 2,200 MHz` / `CPU 1,800 MHz`** (no overclocking, no uncapped 3,003 MHz runs) |
-| **CUDA / Engine** | CUDA `13.5.79`, full C++/CUDA `sm_121a` engine in [`engine/`](engine/) (`0 STACK / 0 SPILLS`, `TreeHostOut.seq` + `PDL samp_ctr RaceLock` + `FUSED_AR_MHC=1` + `WIDE_CERT=1` + `MOE_TETRIS=1`) |
-| **Frontend** | Rust `dsfront` in [`frontend/`](frontend/) (CPU-pinned `0-4,10-14,17-19`, `--thinking-reserve-min 2048`, soft-loop word-trigram `</think>` pivot) |
+| **CUDA / Engine** | CUDA `13.5.79`, full C++/CUDA `sm_121a` engine in [`engine/`](engine/) (`0 STACK / 0 SPILLS`, `W42_FUSED_ATTN_MAXR=48`, `W42_BATCH_LH_REPLAY=1`, `BATCH_ADAPT_BLK=1`, `DRAFT1=4`, `ENGRAM_DRAFT_PF=1`, `EXACT_TRUNC=1`, `FUSED_AR_MHC_MAXR=16`, `WIDE_CERT=1`, `MOE_TETRIS=1`) |
+| **Frontend** | Rust `dsfront` in [`frontend/`](frontend/) (**98/98 `cargo test` PASS**, CPU-pinned `0-4,10-14,17-19`, `TC_START_BARE`/`TC_START_NL` authenticated DSML fix, Zero Raw DSML Leakage, LoopGuard V3, `--thinking-reserve-min 2048 --thinking-reserve-tools-min 4096`) |
 | **Weights on Disk** | [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8@492de51351`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8) (v2 Curvature-Weighted DWM: 48 `attn.wo_b` weight/scale tensors modified, 96,037/96,085 tensors bit-exact original [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)) |
-| **Runtime Precision** | **SmartThink ST3** (`THINK_EXACT=7`, `THINK_MINK=4`, `THINK_ROW0_EXACT=1`, `THINK_EXACT_LAYERS=0-2,37-39`, `THINK_SING_TAU=0.18`, `THINK_RENORM=1.0`, `THINK_EXACT_WIDE_MAXR=64`, `DSML_EXACT=1`); runtime MXFP4 decode (`DEC_FP4=15`, `DEC_FP4_SKIP=2`, `FP4_MSE=2`); full `K=7 + K7_PROTECT=1` (no `--spec-gate ratio`); prefill `PF_DENSE_FP4=13` (all 20 layers `wo_a` in FP8) + `PF_REPLAY_FP4=0`; FP8 KV cache |
+| **Runtime Precision** | **SmartThink ST3 + Gentle Wide Think-OEA** (`THINK_EXACT=3`, `THINK_MINK=4`, `THINK_ROW0_EXACT=1`, `THINK_EXACT_LAYERS=0-2,37-39`, `THINK_SING_TAU=0.18`, `THINK_RENORM=1.0`, `THINK_OEA=3,24` [keeps top-3 own experts on `R>16` inside `<think>`, `R<=16` untouched, `DSML_EXACT=1` 6/6 exact]); **Exact Top-k/Top-p (`EXACT_TRUNC=1`)**; runtime MXFP4 decode (`DEC_FP4=15`, `DEC_FP4_SKIP=2`, `WIDE_FP4=31`, `FP4_MSE=2`); MoE `OEA=2,24,9` + `MOE_PRUNE=0.18,4,1.0,1,0`; one-session `RELAX=2.0/RELAX_P=0.005/RELAX_THRESH=0.05` outside `<think>` (lossless `MAXIMAL_VERIFY=2` for unseeded `T>0`); prefill `PF_DENSE_FP4=13` (all 20 layers `wo_a` in FP8) + `PF_REPLAY_FP4=0`; **checkpoint-native persistent KV** (block-32 UE8M0-scaled FP8 E4M3 sliding window `win.kv`/`win.sc` + packed MXFP4 E2M1 compressed KV `ckv.kv`/`ckv.sc` + MXFP4 indexer keys) |
 | **Serving Capacity** | `MAX_CTX = 1,048,576` (1M), `SLOTS = 64`, `BIG_SLOTS = 12`, `--engram-cache-mib 4096` |
 
 ---
 
-## Verified Benchmark Results (All Suites on One Single Live Wave 40 Build)
+## Verified Benchmark Results (All Suites on One Single Live Wave 42B Build)
 
-Every number below was measured on the **exact build & 249-flag configuration in [`launch/start.sh`](launch/start.sh)** (`95-WAVE40-ST3-CHAMPION-V2`, `GPU 2,200 MHz / CPU 1,800 MHz`, `0/0/0/0` XID). Zero numbers are mixed across builds. Full official SparkModelBench receipt card: [`results/sparkmodelbench/CARD.md`](results/sparkmodelbench/CARD.md).
+Every number below was measured on the **exact build & configuration in [`launch/start.sh`](launch/start.sh)** (`97-WAVE42B-ST3-CHAMPION-V2`, `GPU 2,200 MHz / CPU 1,800 MHz`), validated across **3 full end-to-end production waves** and **6 consecutive independent Protocol 5 passes**. Full official SparkModelBench Protocol 5 receipt card: [`results/sparkmodelbench/CARD.md`](results/sparkmodelbench/CARD.md).
 
-### 1. Full Quality Qualification (All 5 Production Gates PASS)
+### 1. Full Quality Qualification (3 Full Production Waves + 6 Consecutive SMB P5 Passes)
 
-| Benchmark Suite | Scope & Protocol | Result | Stock 4× B300 FP8 Reference |
+| Benchmark Suite | Scope & Protocol | Result (3-Wave Prod / 6-Pass) | Stock 4× B300 FP8 Reference |
 |---|---|---:|---:|
-| **`quality_check`** | 5-item smoke & format check | 🏆 **`5 / 5` (100.0%)** | — |
-| **AIME 2025** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`30 / 30` (100.0%)** in `316.7 s` (`370.4 tok/s`, `0` err) | `30 / 30` (100.0%) |
-| **AIME 2026** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`30 / 30` (100.0%)** in `506.2 s` (`277.1 tok/s`, `0` err) | `30 / 30` (100.0%) |
-| **2-Hop Needles** | 16K / 32K / 64K / 128K (6 depths × 4, Enntity SparkModelBench) | 🏆 **`24 / 24` (100.0%)** in **`36.21 s`** | — |
-| **Fidelity (Prompt NLL)** | 54,957 scored tokens (`46` short + `long-codebase-32k`, `/v1/completions echo`) | 🏆 **`0.87376`** (`1.29122` short / `0.56128` 32K, `ppl 2.40`, `0` nf, **`20.0/20.0 GREEN`**) | — |
-| **qeval 75** | 75 coding/math/JSON/reasoning tasks (`C=32, T=0.0, all-think effort=100`) | 🏆 **`74 / 75` (98.67%)**, **`335.2 tok/s`**, **`0` HTTP 500s** | `74 / 75` *(stock also fails tuple-vs-list `code_interval_intersect`)* |
-| **HumanEval 164** | Full 164 real Python pass@1 (`C=32, T=1.0, top_p=0.95, effort=50`) | 🏆 **`162 / 164` (98.78%)** in `252.7 s` (`356.5 tok/s`) | `162 / 164` (98.78%) |
-| **RigMark Quality** | 12 agentic coding, tool-use & document tasks (`--effort low`) | **`11 / 12`** · **`0` loops (`loop_detected=0`)** · **`0` DSML leaks** | — |
-| **4-Spark NVRM XIDs** | Across entire multi-hour qualification run | **`0 / 0 / 0 / 0`** | — |
+| **Session Correctness** | Multi-turn, concurrent fork, history replace, cancel, `<128` vs `>=128` | 🏆 **`15 / 15` (100.0%)** (`5/5` × 3 waves) | — |
+| **`quality_check`** | 5-item smoke & format check | 🏆 **`15 / 15` (100.0%)** (`5/5` × 3 waves) | — |
+| **RigMark Quality (SMB P5)** | 12 agentic coding, tool-use & document tasks (`--effort low`) | 🏆 **`72 / 72` (100.0%, 6/6 consecutive `12/12`)** · **`0` loops**, **`0` raw DSML leaks** | — |
+| **HumanEval 164** | Full 164 real Python pass@1 (`C=32, T=1.0, top_p=0.95, effort=50`) | 🏆 **`163 / 164` median** (`163/163/162` prod; `344–376 tok/s`) | `162 / 164` (98.78%) |
+| **AIME 2025** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`90 / 90` (100.0%, `30/30` × 3 waves)** (`381–428 tok/s`, `0` err) | `30 / 30` (100.0%) |
+| **AIME 2026** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`30 / 30` median** (`29/30/30` = `89/90`, `0` err) | `30 / 30` (100.0%) |
+| **2-Hop Needles** | 16K / 32K / 64K / 128K (Enntity SparkModelBench P5) | 🏆 **`144 / 144` (100.0%, `24/24` × 6 passes)** (`25.0–58.9 s`) | — |
+| **Fidelity (Prompt NLL)** | 54,957 scored tokens (`46` short + `long-codebase-32k`, `/v1/completions echo`) | 🏆 **`0.8717–0.8729`** (`0` nf, **`20.0/20.0 GREEN`** × 6 passes) | — |
+| **qeval 75** | 75 coding/math/JSON/reasoning tasks (`C=32, T=0.0, all-think effort=100`) | 🏆 **`74 / 75` × 3 waves** (`math 42/42`, up to **`404.9 tok/s`**, `0` HTTP 500s) | `74 / 75` *(stock also fails `code_interval_intersect`)* |
 
-### 2. Official SparkModelBench Speed (`--effort low`, 15/15 Basic Gates PASS)
+### 2. Official SparkModelBench Ranked Protocol 5 (`--effort low`, 100% Cold Cache, `suite 682a9f7`, Live `:18888`)
 
-| Lane | Metric | Measured (`2,200 MHz` Cap) | Wall / Notes |
-|---|---|---:|---|
-| **Decode / Code** | Median of 5 runs (~5,160 tok) | **`165.50 tok/s`** | Last output **`30.55 s`** (`5/5` gates) |
-| **Decode / Prose** | Median of 5 runs (~1,534 tok) | **`121.75 tok/s`** | Last output **`12.81 s`** (`5/5` gates) |
-| **Decode / Structured** | Median of 5 runs (~450 tok) | **`277.84 tok/s`** | Last output **`1.82 s`** (`5/5` gates) |
-| **Concurrency `C=1`** | Median of 3 rounds (256 tok code) | **`117.75 tok/s`** | **`129.02/str`** · TTFT `0.20 s` |
-| **Concurrency `C=2`** | Median of 3 rounds | **`154.68 tok/s`** | `86.18/str` · TTFT `0.30 s` |
-| **Concurrency `C=4`** | Median of 3 rounds | **`221.84 tok/s`** | `62.70/str` (peak **`232.1`**) · TTFT `0.30 s` |
-| **Concurrency `C=8`** | Median of 3 rounds | **`291.87 tok/s`** | `41.44/str` (peak **`305.7`**) · TTFT `0.42 s` |
-| **Staggered C4** | Median wall time (3 rounds) | **`9.24 s`** | Best **`9.23 s`** (`4/4` full streams) |
-| **Cold Prefill `8K`** | End-to-end TTFT (`cached=0`) | **`18,129 tok/s`** | `0.45 s` · Warm replay `0.01 s` |
-| **Cold Prefill `32K`** | End-to-end TTFT (`cached=0`) | **`22,266 tok/s`** | `1.47 s` · Warm replay `0.01 s` |
-| **Cold Prefill `64K`** | End-to-end TTFT (`cached=0`) | **`22,829 tok/s`** | `2.87 s` · Warm replay `0.01 s` |
-| **Cold Prefill `128K`** | End-to-end TTFT (`cached=0`) | **`22,778 tok/s`** | `5.75 s` · Warm replay `0.02 s` |
-| **Cold Prefill `256K`** | End-to-end TTFT (`cached=0`) | **`22,294 tok/s`** | `11.76 s` · Warm replay `0.02 s` |
+| Lane | Metric | Prod Wave #1 (`99.9`) | Prod Wave #3 (`100.0`) | Notes |
+|---|---|---:|---:|---|
+| **SparkIndex 2.3** | Official `leaderboard/build.py` total | **`99.9`** (`99.89`) | **`100.0`** (`99.96`) | **All 6 pillars MAX (`25/20/20/15/12/8`)** |
+| **Decode / Code** | Median of 5 varied runs | **`170.88 tok/s`** | **`166.45 tok/s`** | `5/5` gates |
+| **Decode / Prose** | Median of 5 varied runs | **`130.93 tok/s`** | **`121.03 tok/s`** | `5/5` gates |
+| **Decode / Structured** | Median of 5 varied runs | **`278.26 tok/s`** | **`265.76 tok/s`** | `5/5` gates |
+| **Cold Concurrency `C=4`** | Median of 3 rounds (`cached=0`, 256 tok code) | **`238.14 tok/s`** | **`231.98 tok/s`** | TTFT `0.29–0.31 s` |
+| **Cold Concurrency `C=8`** | Median of 3 rounds (`cached=0`, 256 tok code) | **`367.38 tok/s`** | **`355.75 tok/s`** | **`8.0 / 8.0` (`+21..32 tok/s` over prior anchor)** |
+| **Staggered C4** | Median wall time (3 rounds) | **`9.03 s`** | **`9.19 s`** | **`20.0 / 20.0`** (`4/4` full streams) |
+| **Cold Prefill `64K / 128K / 256K`** | End-to-end TTFT (`cached=0`) | **`22.7K / 22.8K / 22.4K`** | **`22.9K / 22.9K / 22.5K`** | Warm replay `10–23 ms` (up to `15.5M tok/s`) |
 
-### 3. Solo `code_bench` (512 tok) & Idle Power
+### 3. Solo `code_bench` (512 tok), High-Concurrency `C=32` & Idle Power
 
 | Workload | Measured | Notes |
 |---|---:|---|
-| **`code_T0_noThink` (512 tok)** | **`315.45 tok/s`** | `1,791.5 ms` wall |
-| **`code_T1_noThink` (512 tok)** | **`257.52 tok/s`** | `2,122.7 ms` wall |
-| **`code_T1_ThinkON` (512 tok)** | **`136.22 tok/s`** | `3,944.0 ms` wall |
+| **`code_T0_noThink` (512 tok)** | **`319.90 tok/s`** | Post-reboot `2,200 MHz` |
+| **`code_T1_noThink` (512 tok)** | **`266.40 tok/s`** | Post-reboot `2,200 MHz` |
+| **`code_T1_ThinkON` (512 tok)** | **`140.42 tok/s`** | Post-reboot `2,200 MHz` |
+| **`C=32` (`ident` / `uniq` / `think`, 512 tok)** | **`1,739` / `1,323` / `579` wall** | Decode `1,765` / `1,402` / `598 tok/s` |
 | **Idle Power (after 25 s)** | **`7.9–9.0 W` GPU / node** | **`1%` CPU / node** (3-tier idle backoff) |
 
 ---
@@ -84,26 +79,22 @@ Every number below was measured on the **exact build & 249-flag configuration in
 
 Publicly reported numbers on 4× NVIDIA DGX Spark at the same `2,200 MHz` GPU clock cap (note differences in runtime quantization and weight variants):
 
-| Metric | **This Build (`Wave 40 ST3`)** *(2,200 MHz · Blackfrost v2 · runtime MXFP4 + ST3)* | `knapcio/ds41-fast v0.18` *(2,200 MHz · stock weights)* | `Bonelli W6 Pure-FP8 HQ` *(2,200 MHz · stock weights)* | `MiaAI-Lab v11` *(2,200 MHz)* |
+| Metric | **This Build (`Wave 42B ST3`)** *(2,200 MHz · Blackfrost v2 · runtime MXFP4 + Exact Trunc)* | `oceans14-tp4-p3` *(2,000 MHz · altered)* | `cohorra/ds41-fast v1.0` *(<=2,520 MHz · lossless)* | `knapcio/ds41-fast v0.20` *(2,200 MHz · stock weights)* |
 |---|---:|---:|---:|---:|
-| **RigMark Quality** | `11 / 12` *(0 loops, 0 DSML)* | `11 / 12` | **`12 / 12`** | — |
-| **Fidelity (Prompt NLL)** | **`0.8738` (GREEN)** | GREEN | **`0.8701` (GREEN)** | — |
-| **Decode / Code** | **`165.50`** *(+16% vs knapcio)* | `142.21` | `132.0` | `126.9` |
-| **Decode / Prose** | **`121.75`** *(+39% vs knapcio)* | `87.55` | `86.8` | `81.6` |
-| **Decode / Structured** | **`277.84`** *(+44% vs knapcio)* | `193.58` | `163.6` | `165.3` |
-| **Concurrency C=1** | **`117.75`** *(`129.0/str`)* | `106.31` | `101.6` | `96.4` |
-| **Concurrency C=2** | **`154.68`** | `134.61` | `131.1` | `128.8` |
-| **Concurrency C=4** | **`221.84`** *(peak `232.1`)* | `210.20` | `196.7` | `166.8` |
-| **Concurrency C=8** | `291.87` *(peak `305.7`)* | **`292.97`** | `280.9` | `213.6` |
-| **Staggered C4 (wall)** | **`9.24 s`** *(-33% vs knapcio)* | `13.74 s` | — | — |
-| **Cold 32K Prefill** | **`22,266`** *(+33%)* | `16,717` | — | — |
-| **Cold 64K Prefill** | **`22,829`** *(+31%)* | `17,412` | — | — |
-| **Cold 128K Prefill** | **`22,778`** *(+29% vs knapcio, +60% vs Bonelli HQ)* | `17,630` | `14,236` | — |
-| **Cold 256K Prefill** | **`22,294`** *(+30%)* | `17,159` | — | — |
+| **SparkIndex 2.3** | 🏆 **`100.0`** (`99.8–100.0` ×6) | `88.0` | `88.3` | `87.8` |
+| **RigMark Quality** | 🏆 **`12 / 12`** *(6/6 consecutive, 0 DSML)* | `11 / 12` | **`12 / 12`** | `11 / 12` |
+| **Fidelity (Prompt NLL)** | **`0.8724` (GREEN)** | GREEN | GREEN | GREEN |
+| **Decode / Code** | **`166.5–170.9`** | `133.9` | `151.6` | `136.5` |
+| **Decode / Prose** | **`121.0–130.9`** | `85.0` | `97.7` | `92.4` |
+| **Decode / Structured** | **`265.8–278.3`** | `173.9` | `202.2` | `187.9` |
+| **Concurrency C=4** | **`232.0–238.1`** | `232.1` | `220.4` | `212.6` |
+| **Concurrency C=8** | 🏆 **`355.8–367.4`** *(+21..32 vs oceans14!)* | `335.1` | `316.2` | `312.4` |
+| **Staggered C4 (wall)** | 🏆 **`9.02–9.19 s`** | `14.3 s` | `13.2 s` | `13.4 s` |
+| **Cold 128K Prefill** | 🏆 **`22,849–22,925`** | `15,573` | `17,292` | `18,040` |
 
 ---
 
-## Key Engineering Highlights in Wave 40 (`engine/` & `frontend/`)
+## Key Engineering Highlights in Wave 42B (`engine/` & `frontend/`)
 
 1. **0-ULP Kernel Stack (`engine/`, `0 STACK / 0 SPILLS` on `sm_121a`):**
    - **`FUSED_AR_MHC=1`** (`engine/model/w38_fused_ar_mhc.cuh`): single-launch 1-CTA/row fused RoCE AllReduce + mHC + RMSNorm(5120) + Quant for `R=1..8`, cutting 80 DRAM round-trips per step (`0-ULP`).
@@ -148,7 +139,7 @@ python3 scripts/blackfrost_v2/build_v2_patches.py
 python3 scripts/blackfrost_v2/apply_v2_patch.py 0   # rank 0 (1, 2, 3 on workers)
 ```
 
-### 4. Configure Fleet & Launch the Full 249-Flag Wave 40 Stack
+### 4. Configure Fleet & Launch the Full Wave 42B Stack
 ```bash
 # 1. Edit fleet/homelab.conf with your 4 Spark hostnames, SSH aliases, RoCEv2 IPs, and weight paths
 # 2. Create an API key file (mode 600) and launch/.env:
@@ -182,21 +173,21 @@ python3 scripts/microtest_5pillar.py \
 ## Repository Layout
 
 ```text
-├── README.md                                  # Overview, verified Wave 40 benchmarks, and build/run guide
+├── README.md                                  # Overview, verified Wave 42B benchmarks, and build/run guide
 ├── CREDITS.md                                 # Full upstream credits & acknowledgments
 ├── LICENSE                                    # MIT License + MITNC-1.0 / third-party notices
 ├── THIRD_PARTY_LICENSES/
 │   └── MITNC-1.0-Bonelli.txt                  # Verbatim MITNC-1.0 license for Bonelli-derived kernels
 ├── docs/
-│   └── EXPERIMENTS.md                         # Full 40-wave optimization chronology, postmortems & rejected tests
+│   └── EXPERIMENTS.md                         # Full 42-wave optimization chronology, postmortems & rejected tests
 ├── engine/                                    # Complete C++/CUDA (sm_121a) TP4 engine + packers + service.sh
-├── frontend/                                  # Complete Rust frontend (dsfront) with word-trigram soft-loop pivot
+├── frontend/                                  # Complete Rust frontend (dsfront, 98/98 tests) with LoopGuard V3 + TC_START_BARE fix
 ├── fleet/
 │   └── homelab.conf                           # Sanitized 4× Spark dual-rail RoCEv2 topology template
 ├── data/
 │   └── cfmlp_cml.bin                          # Bundled 5.5 KB MIT CF-MLP speculative gate weights
 ├── launch/
-│   ├── start.sh                               # Clean MIT launcher with all 249 verified Wave 40 flags
+│   ├── start.sh                               # Clean MIT launcher with all verified Wave 42B flags
 │   ├── stop.sh                                # Clean stop wrapper
 │   ├── status.sh                              # Health & status wrapper
 │   └── dsfront-pinned.sh                      # Grace ARM64 CPU-pinned dsfront helper
@@ -204,6 +195,8 @@ python3 scripts/microtest_5pillar.py \
 │   ├── .env.example                           # Sanitized launcher environment template
 │   ├── fleet.conf.example                     # Alternate fleet template
 │   ├── 95-wave40-st3-champion-v2.conf.example # Reference systemd drop-in of Wave 40 ST3 overrides
+│   ├── 96-WAVE41-EXACT-CHAMPION-V2.conf       # Reference systemd drop-in of Wave 41 Exact overrides
+│   ├── 97-WAVE42B-ST3-CHAMPION-V2.conf        # Reference systemd drop-in of Wave 42B ST3 overrides (v1.1.0)
 │   └── deepseek-v41-flash.service.example     # Optional systemd user service unit
 ├── patches/
 │   ├── apply_tree_host_seq_fix.py             # Reference patch (already baked into engine/)
@@ -214,8 +207,8 @@ python3 scripts/microtest_5pillar.py \
 │   └── microtest_5pillar.py                   # 46-second 5-pillar screening harness
 └── results/
     └── sparkmodelbench/
-        ├── CARD.md                            # Official Wave 40 SparkModelBench 7-lane receipt card
-        └── summary.json                       # Aggregated single-build Wave 40 quality + speed metrics
+        ├── CARD.md                            # Official Wave 42B SparkModelBench 7-lane receipt card
+        └── summary.json                       # Aggregated single-build Wave 42B quality + speed metrics
 ```
 
 ---

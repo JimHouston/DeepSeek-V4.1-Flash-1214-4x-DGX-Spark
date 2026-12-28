@@ -54,6 +54,8 @@ pub struct ServerConfig {
     /// Reserve at least this many output tokens for the final answer/tool-call when max_tokens >= 4096
     /// by pivoting once cleanly to `</think>\n` if the model is still inside `<think>`.
     pub thinking_reserve_min: u32,
+    // W41_RESERVE_TOOLS_CFG: higher minimum reserve for tool-calling requests (e.g. 4096 at 16K cap)
+    pub thinking_reserve_tools_min: u32,
     pub tokenize_threads: usize,
     /// Write each request, its prompt and its ids here, and at its end the output's ids (debugging and
     /// bench traces; holds conversation text).
@@ -993,6 +995,10 @@ pub(crate) struct Gen {
     has_visible_content: bool,
     loop_guard_pivoted: bool,
     pivot_pending: bool,
+    // W41_PIVOT_REASON_FIELD + W41B_PIVOT_FIELDS
+    pivot_reason: Option<&'static str>,
+    pivot_trim_keep: Option<usize>,
+    empty_pivot_retried: bool,
     loop_guard_start: usize,
     cached_phase1: Option<u32>,
     phase1_prefill_us: u64,
@@ -1116,19 +1122,31 @@ impl Gen {
                             && self.app.think_end_id.is_some()
                             && self.spans.is_empty()
                             && !self.want_prompt_logprobs
-                            && self.app.cfg.thinking_reserve_min > 0
                             && self.max_tokens_total >= 4096
-                            && (self.kept as u32)
-                                .saturating_add(self.app.cfg.thinking_reserve_min.min(self.max_tokens_total / 4))
-                                >= self.max_tokens_total
+                            && {
+                                // W41_RESERVE_AND_LOOPGUARD_V3
+                                let base_res = if self.parser.has_tools() && self.app.cfg.thinking_reserve_tools_min > 0 {
+                                    self.app.cfg.thinking_reserve_tools_min.max(self.app.cfg.thinking_reserve_min)
+                                } else {
+                                    self.app.cfg.thinking_reserve_min
+                                };
+                                let reserve = base_res.min(self.max_tokens_total / 4);
+                                reserve > 0 && (self.kept as u32).saturating_add(reserve) >= self.max_tokens_total
+                            }
                         {
-                            let reserve = self.app.cfg.thinking_reserve_min.min(self.max_tokens_total / 4);
+                            let base_res = if self.parser.has_tools() && self.app.cfg.thinking_reserve_tools_min > 0 {
+                                self.app.cfg.thinking_reserve_tools_min.max(self.app.cfg.thinking_reserve_min)
+                            } else {
+                                self.app.cfg.thinking_reserve_min
+                            };
+                            let reserve = base_res.min(self.max_tokens_total / 4);
                             eprintln!(
-                                "req {}: thinking reserve triggered at {} / {} tokens (reserve={reserve}); pivoting once to </think>",
-                                self.req_id, self.kept, self.max_tokens_total
+                                "req {}: thinking reserve triggered at {} / {} tokens (reserve={reserve}, tools={}); pivoting once to </think>",
+                                self.req_id, self.kept, self.max_tokens_total, self.parser.has_tools()
                             );
                             self.loop_guard_pivoted = true;
                             self.pivot_pending = true;
+                            self.pivot_reason = Some("thinking_reserve");
                             self.app.engine.cancel(self.req_id);
                         } else if let Some(g) = &self.app.cfg.loop_guard {
                             let in_reas = self.parser.in_reasoning();
@@ -1140,7 +1158,7 @@ impl Gen {
                                 let abs_from = self.loop_guard_start + rel_from;
                                 let start = if abs_from == 0 { 0 } else { self.gen_ends[abs_from - 1] };
                                 let tail = String::from_utf8_lossy(&self.gen_bytes[start..]);
-                                let soft_trigram_loop = in_reas
+                                let soft_reason: Option<&'static str> = if in_reas
                                     && !self.has_visible_content
                                     && !self.loop_guard_pivoted
                                     && self.app.think_end_id.is_some()
@@ -1148,22 +1166,51 @@ impl Gen {
                                     && !self.want_prompt_logprobs
                                     && out_ids.len() >= 4096
                                     && (out_ids.len() % 256 == 0)
-                                    && {
-                                        let win_start = self.gen_bytes.len().saturating_sub(12288);
-                                        let mut cs = win_start;
+                                {
+                                    let tail_str = |max_bytes: usize| {
+                                        let mut cs = self.gen_bytes.len().saturating_sub(max_bytes);
                                         while cs < self.gen_bytes.len() && (self.gen_bytes[cs] & 0xC0) == 0x80 {
                                             cs += 1;
                                         }
-                                        let win_txt = String::from_utf8_lossy(&self.gen_bytes[cs..]);
-                                        LoopGuard::check_reasoning_trigram_loop(&win_txt, 300, 0.55)
+                                        String::from_utf8_lossy(&self.gen_bytes[cs..])
                                     };
-                                if soft_trigram_loop {
+                                    // W41B_SOFT_LOOP_TRIM: compute optional clean trim point for runaway lists/loops
+                                    if LoopGuard::check_reasoning_trigram_loop(&tail_str(6144), 250, 0.55) {
+                                        Some("soft_trigram_6k")
+                                    } else if LoopGuard::check_reasoning_trigram_loop(&tail_str(12288), 300, 0.55) {
+                                        Some("soft_trigram_12k")
+                                    } else if LoopGuard::check_reasoning_token_trigram_loop(out_ids, 1024, 0.65) {
+                                        Some("token_trigram_1k")
+                                    } else if out_ids.len() >= 4096 && LoopGuard::check_reasoning_enumeration_loop(&tail_str(4096), 96, 0.75) {
+                                        // Find where the quoted enumeration list actually started (up to 16 KiB back)
+                                        let scan_start = self.gen_bytes.len().saturating_sub(16384);
+                                        let mut cs = scan_start;
+                                        while cs < self.gen_bytes.len() && (self.gen_bytes[cs] & 0xC0) == 0x80 {
+                                            cs += 1;
+                                        }
+                                        let scan_txt = String::from_utf8_lossy(&self.gen_bytes[cs..]);
+                                        if let Some(rel_off) = LoopGuard::find_enumeration_loop_start(&scan_txt, 96, 0.30) {
+                                            let cut_byte = cs + rel_off;
+                                            let keep_tok = self.gen_ends.partition_point(|&e| e <= cut_byte);
+                                            if keep_tok >= 64 && keep_tok < self.kept {
+                                                self.pivot_trim_keep = Some(keep_tok);
+                                            }
+                                        }
+                                        Some("enum_runaway")
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(why) = soft_reason {
                                     eprintln!(
-                                        "req {}: soft trigram loop inside <think> after {} tokens; pivoting once to </think>",
-                                        self.req_id, out_ids.len()
+                                        "req {}: soft loop ({why}) inside <think> after {} tokens (trim={:?}); pivoting once to </think>",
+                                        self.req_id, out_ids.len(), self.pivot_trim_keep
                                     );
                                     self.loop_guard_pivoted = true;
                                     self.pivot_pending = true;
+                                    self.pivot_reason = Some(why);
                                     self.app.engine.cancel(self.req_id);
                                 } else if let Some(keep) = g.check(out_ids, &tail) {
                                     if in_reas
@@ -1173,13 +1220,19 @@ impl Gen {
                                         && self.spans.is_empty()
                                         && !self.want_prompt_logprobs
                                     {
+                                        let abs_keep = self.loop_guard_start + keep;
+                                        if abs_keep >= 64 && abs_keep < self.kept {
+                                            self.pivot_trim_keep = Some(abs_keep);
+                                        }
                                         eprintln!(
-                                            "req {}: repetition loop inside <think> after {} tokens (keep={keep}); pivoting once to </think>",
+                                            "req {}: repetition loop inside <think> after {} tokens (keep={keep}, trim={:?}); pivoting once to </think>",
                                             self.req_id,
-                                            out_ids.len()
+                                            out_ids.len(),
+                                            self.pivot_trim_keep
                                         );
                                         self.loop_guard_pivoted = true;
                                         self.pivot_pending = true;
+                                        self.pivot_reason = Some("exact_rep_loop");
                                         self.app.engine.cancel(self.req_id);
                                     } else {
                                         eprintln!("req {}: repetition loop after {} tokens; keeping {keep}", self.req_id, out_ids.len());
@@ -1202,13 +1255,71 @@ impl Gen {
                         self.app.engine.release(self.session_id);
                         return Some(Err(if d.error.is_empty() { "engine error".into() } else { d.error }));
                     }
+                    // W41B_CLEAN_PIVOT_AND_EMPTY_RETRY: If phase 2 after a pivot immediately hit EOS with
+                    // 0 visible content and 0 tool calls, retry once cleanly with mild temperature (0.25)
+                    // and a fresh seed so the model produces its answer/tool-call instead of returning empty!
+                    if !self.pivot_pending
+                        && self.loop_guard_pivoted
+                        && !self.empty_pivot_retried
+                        && d.reason == DoneReason::Stop
+                        && self.stopped.is_none()
+                        && !self.has_visible_content
+                        && self.parser.tool_calls_seen() == 0
+                        && self.spans.is_empty()
+                        && !self.want_prompt_logprobs
+                    {
+                        self.empty_pivot_retried = true;
+                        // Strip the trailing EOS token if it was kept
+                        while self.kept > self.loop_guard_start
+                            && self.ids.get(self.kept - 1).map_or(false, |t| self.stop_ids.contains(t))
+                        {
+                            self.kept -= 1;
+                        }
+                        self.ids.truncate(self.kept);
+                        let new_byte_end = if self.kept == 0 { 0 } else { self.gen_ends[self.kept - 1] };
+                        self.gen_ends.truncate(self.kept);
+                        self.gen_bytes.truncate(new_byte_end);
+                        let remaining_budget = self.max_tokens_total.saturating_sub(self.kept as u32);
+                        let prefix_len = self.prompt_ids.len() + self.ids.len();
+                        if remaining_budget >= 64 && prefix_len + 1 < self.ctx_limit {
+                            let mut full_prompt = Vec::with_capacity(prefix_len);
+                            full_prompt.extend_from_slice(&self.prompt_ids);
+                            full_prompt.extend_from_slice(&self.ids);
+                            let phase2_max = (remaining_budget as usize).min(self.ctx_limit - prefix_len) as u32;
+                            let submit_retry = Submit {
+                                req_id: 0,
+                                session_id: self.session_id,
+                                base_session_id: 0,
+                                seed: self.cont_seed.map_or(20264101, |s| s.wrapping_add(7)),
+                                temperature: self.cont_temperature.max(0.25),
+                                top_p: self.cont_top_p.min(0.95),
+                                top_k: self.cont_top_k,
+                                max_new_tokens: phase2_max,
+                                flags: self.cont_flags,
+                                n_top_logprobs: if self.want_logprobs { self.n_top_logprobs as u32 } else { 0 },
+                                prefix_hint: prefix_len as u32,
+                                stop_ids: self.stop_ids.clone(),
+                                prompt: full_prompt,
+                                images: None,
+                                prediction: Vec::new(),
+                            };
+                            if let Ok((req_id3, rx3)) = self.app.engine.submit(submit_retry) {
+                                eprintln!(
+                                    "req {} -> {} session {}: empty EOS after pivot; retrying phase 2 cleanly (+{} tok, T={:.2})",
+                                    self.req_id, req_id3, self.session_id, phase2_max, self.cont_temperature.max(0.25)
+                                );
+                                self.req_id = req_id3;
+                                self.rx = rx3;
+                                continue;
+                            }
+                        }
+                    }
                     if self.pivot_pending {
                         self.pivot_pending = false;
                         self.cached_phase1.get_or_insert(d.cached_tokens);
                         self.phase1_prefill_us += d.prefill_us;
                         self.phase1_queue_us += d.queue_us;
                         self.phase1_decode_us += d.decode_us;
-                        self.ids.truncate(self.kept);
                         // Flush and reset UTF-8 decoder & stop matcher holdback cleanly before pivoting to </think>.
                         let mut rest = String::new();
                         self.dec.finish(&mut rest);
@@ -1216,21 +1327,32 @@ impl Gen {
                         if !rest.is_empty() && self.push_stop_text(&rest, None, out) {
                             self.stopped = Some(Finish::Stop);
                         }
+                        // Build clean phase-2 prompt: if `pivot_trim_keep` is set (enum_runaway / exact_rep_loop),
+                        // drop the junk runaway tail from the prompt sent to phase 2 so the model continues cleanly!
+                        let trim_n = self.pivot_trim_keep.take().filter(|&k| k < self.kept).unwrap_or(self.kept);
+                        self.kept = trim_n;
+                        self.ids.truncate(trim_n);
+                        let trim_byte_end = if trim_n == 0 { 0 } else { self.gen_ends[trim_n - 1] };
+                        self.gen_ends.truncate(trim_n);
+                        self.gen_bytes.truncate(trim_byte_end);
                         if self.stopped.is_none() {
                             let tail = self.stopper.finish();
                             self.emit_passed(&tail, out);
                             if let Some(te_id) = self.app.think_end_id {
                                 let nl_ids = self.app.tok.encode("\n");
-                                let mut pivot_ids = Vec::with_capacity(1 + nl_ids.len());
+                                let mut pivot_ids = Vec::with_capacity(1 + 2 * nl_ids.len());
+                                // Always separate </think> onto its own line so we never glue `</think>` onto a broken quote!
+                                pivot_ids.extend_from_slice(&nl_ids);
                                 pivot_ids.push(te_id);
                                 pivot_ids.extend_from_slice(&nl_ids);
                                 let remaining_budget = self.max_tokens_total.saturating_sub(self.kept as u32 + pivot_ids.len() as u32);
-                                let prefix_len = self.prompt_ids.len() + self.ids.len();
+                                let prefix_len = self.prompt_ids.len() + trim_n;
                                 let total_len = prefix_len + pivot_ids.len();
                                 if remaining_budget > 0 && total_len < self.ctx_limit {
+                                    // W41B_USE_TRIM_N_IN_FULL_PROMPT: feed only clean reasoning prefix [..trim_n] to phase 2
                                     let mut full_prompt = Vec::with_capacity(total_len);
                                     full_prompt.extend_from_slice(&self.prompt_ids);
-                                    full_prompt.extend_from_slice(&self.ids);
+                                    full_prompt.extend_from_slice(&self.ids[..trim_n]);
                                     full_prompt.extend_from_slice(&pivot_ids);
                                     for &wid in &pivot_ids {
                                         self.ids.push(wid);
@@ -1345,14 +1467,23 @@ impl Gen {
                             eprintln!("dump: {e}");
                         }
                     }
+                    // W41_LOG_TELEMETRY
+                    let mut extra_tags = String::new();
+                    if let Some(why) = self.pivot_reason {
+                        extra_tags.push_str(&format!(", pivot={why}"));
+                    }
+                    if self.parser.truncated_tool_call() {
+                        extra_tags.push_str(", truncated_dsml=1");
+                    }
                     eprintln!(
-                        "req {} session {}: prompt {} (cached {}), completion {}, {}; ttft {:.3} s, {:.1} tok/s",
+                        "req {} session {}: prompt {} (cached {}), completion {}, {}{}; ttft {:.3} s, {:.1} tok/s",
                         self.req_id,
                         self.session_id,
                         usage.prompt,
                         usage.cached,
                         usage.completion,
                         finish.as_str(),
+                        extra_tags,
                         ttft,
                         if total > ttft { usage.completion as f64 / (total - ttft) } else { 0.0 }
                     );
@@ -1626,6 +1757,10 @@ pub(crate) async fn start(app: &Arc<App>, p: &Prepared, pass: Pass, received_at:
         has_visible_content: false,
         loop_guard_pivoted: false,
         pivot_pending: false,
+        // W41_PIVOT_REASON_INIT + W41B_PIVOT_INIT
+        pivot_reason: None,
+        pivot_trim_keep: None,
+        empty_pivot_retried: false,
         loop_guard_start: 0,
         cached_phase1: None,
         phase1_prefill_us: 0,
@@ -1782,6 +1917,10 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
         has_visible_content: false,
         loop_guard_pivoted: false,
         pivot_pending: false,
+        // W41_PIVOT_REASON_INIT + W41B_PIVOT_INIT
+        pivot_reason: None,
+        pivot_trim_keep: None,
+        empty_pivot_retried: false,
         loop_guard_start: 0,
         cached_phase1: None,
         phase1_prefill_us: 0,
@@ -2830,6 +2969,8 @@ pub(crate) mod tests {
             default_top_p: 0.95,
             loop_guard: None,
             thinking_reserve_min: 0,
+            // W41_TEST_CFG_INIT
+            thinking_reserve_tools_min: 0,
             tokenize_threads: 1,
             dump_dir: None,
             hold: Duration::from_secs(600),

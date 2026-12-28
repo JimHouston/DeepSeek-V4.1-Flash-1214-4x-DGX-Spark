@@ -485,7 +485,8 @@ inline void launch_fused_ar_mhc(const comm::DevChannel& ch, const void* part, in
                                 uint8_t* xq4, uint8_t* xs4, bf16* y_norm_opt, bf16* yraw_opt, bf16* sub_opt,
                                 bool norm256, cudaStream_t s) {
   const size_t bytes = (size_t)R * kDim * (kF32 ? 4 : 2) + (kMixes ? (size_t)R * kMixStride * 4 : 0);
-  if (R < 1 || R > kLowRows || bytes > ch.cap || (kMixes && (nchunks < 1 || nchunks > kMaxChunks)))
+  // W42_FUSED_AR_MHC_MAXR_CHECK (up to 48 SMs resident 1 CTA/row)
+  if (R < 1 || R > 48 || bytes > ch.cap || (kMixes && (nchunks < 1 || nchunks > kMaxChunks)))
     die("allreduce_hc_rmsnorm_quant: R=%d chunks=%d bytes=%zu cap=%u", R, nchunks, bytes, ch.cap);
   const uint8_t* p = static_cast<const uint8_t*>(part);
   const uint16_t* r = reinterpret_cast<const uint16_t*>(res);

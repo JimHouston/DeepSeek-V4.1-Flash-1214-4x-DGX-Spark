@@ -1243,7 +1243,7 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
                          y + (size_t)r0 * kDim);
     }
   } else if ((wx & 65) == 65) {  // exact wide: the 16-row GEMV's sums, one read of the weights
-    dsk::rmsnorm(yraw, w.attn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(c8k, R));
+    if (!attn_norm_done) dsk::rmsnorm(yraw, w.attn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(c8k, R));
     dsk::gemv_fp8_rows(yq, ys, R, seg, 2, kDim, c8k, st);
   } else if (wx & 1) {  // exact: the 16-row GEMV in groups
     dsk::rmsnorm(yraw, w.attn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(c8k, R));
@@ -1255,11 +1255,11 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
     dsk::rmsnorm(yraw, w.attn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(c8k, R));
     static const bool qa_small = !getenv("DSGB10_QA_SMALL_TILE") || atoi(getenv("DSGB10_QA_SMALL_TILE")) != 0;
     dsk::gemm_fp8_p(yq, ys, R, seg, 2, kDim, st, qa_small);
+  } else if (attn_norm_done) {  // W41_FUSED_AR_MHC_ATTN_GEMV (R=1..16 strict 0-ULP)
+    dsk::gemv_fp8_multi(yq, ys, R, seg, 2, kDim, c8k, st);
   } else if (R > dsk::kLowRows && unfused16()) {  // night: 9..16 rows: norm once, then the plain r16 GEMV (same bits)
     dsk::rmsnorm(yraw, w.attn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(c8k, R));
     dsk::gemv_fp8_multi(yq, ys, R, seg, 2, kDim, c8k, st);  // c8k: the fused call's split-K, same bits
-  } else if (attn_norm_done) {  // W38_4_FUSED_AR_MHC_MODEL_ATTN_GEMV
-    dsk::gemv_fp8_multi(yq, ys, R, seg, 2, kDim, c8k, st);
   } else {
     dsk::gemv_fp8_norm(yraw, w.attn_norm, kNormEps, R, seg, 2, kDim, c8k, st, y);
   }
@@ -1512,7 +1512,9 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
     }
     if (w.wob_4) {
       static const bool wx_attn_pipe = !getenv("DSGB10_WX_ATTN_PIPE") || atoi(getenv("DSGB10_WX_ATTN_PIPE")) != 0;
-      if (wx_attn_pipe && attn_bulk) {
+      const bool w42_fuse_attn = (R > kDecodeRows && R <= ops::w42_fused_attn_maxr() && !dumps && !sub_in && !ll &&
+                                  (norm_nt(cgate, R) == 0 || norm_nt(cgate, R) == 256));
+      if (wx_attn_pipe && attn_bulk && !w42_fuse_attn) {
         constexpr int kStrip0 = 3072, kStrip1 = kDim - kStrip0;
         bf16* pbuf0 = part;
         bf16* pbuf1 = part + (size_t)R * kStrip0;
@@ -1643,11 +1645,21 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
   join(sa);
   g_w38_ffn_normed_layer = -1;
   if (!attn_ar_done) {
-    if (attn_bulk) {  // fused bulk all-reduce + hc_post_pre (same bits, zero sub round-trip)
-      ops::allreduce_bulk_hc(ch, part, false, true, R, x, a_post, a_comb, a_pre, mid, yraw, dumps ? sub : nullptr, st);
-    } else if (R <= dsk::kLowRows && !dumps && !sub_in && !ll && ops::fused_ar_mhc_enabled()) {  // W38_4_FUSED_AR_MHC_MODEL_ATTN_AR
+    const bool w42_fuse_attn = (R > kDecodeRows && R <= ops::w42_fused_attn_maxr() && !dumps && !sub_in && !ll &&
+                                (norm_nt(cgate, R) == 0 || norm_nt(cgate, R) == 256));
+    if (w42_fuse_attn) {
+      const bool use_norm256 = (norm_nt(cgate, R) == 256);
       ops::allreduce_hc_rmsnorm_quant(ch, part, false, R, x, a_post, a_comb, a_pre, w.ffn_norm, kNormEps,
-                                      mid, yq, ys, y, nullptr, nullptr, st);
+                                      mid, yq, ys, y, nullptr, nullptr, st, nullptr, nullptr, use_norm256);
+      g_w38_ffn_normed_layer = L;
+    } else if (attn_bulk) {  // fused bulk all-reduce + hc_post_pre (same bits, zero sub round-trip)
+      ops::allreduce_bulk_hc(ch, part, false, true, R, x, a_post, a_comb, a_pre, mid, yraw, dumps ? sub : nullptr, st);
+    } else if (R <= ops::fused_ar_mhc_maxr() && !dumps && !sub_in && !ll &&
+               !(R > dsk::kLowRows && (r16_exact() & 4)) &&
+               !(R > dsk::kLowRows && norm_nt(cgate, R) != 0 && norm_nt(cgate, R) != 256)) {  // W41_FUSED_AR_MHC_ATTN_AR
+      const bool use_norm256 = (R <= dsk::kLowRows) || (norm_nt(cgate, R) == 256);
+      ops::allreduce_hc_rmsnorm_quant(ch, part, false, R, x, a_post, a_comb, a_pre, w.ffn_norm, kNormEps,
+                                      mid, yq, ys, y, nullptr, nullptr, st, nullptr, nullptr, use_norm256);
       g_w38_ffn_normed_layer = L;
     } else {
       ops::allreduce_hc(ch, part, false, R, x, a_post, a_comb, a_pre, mid, yraw, dumps ? sub : nullptr, st);
@@ -1843,7 +1855,7 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
       dsk::gemv_bf16_norm(yraw + (size_t)r0 * kDim, w.ffn_norm, kNormEps, std::min<int>(dsk::kLowRows, R - r0), w.gate, kExperts, kDim,
                           gl + (size_t)r0 * kExperts, nullptr, cgate, st, yq + (size_t)r0 * kDim, ys + (size_t)r0 * (kDim / 32));
   } else if (wx & 4) {  // exact: the gate's 16-row GEMV in groups
-    dsk::rmsnorm(yraw, w.ffn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(cgate, R));
+    if (!ffn_norm_done) dsk::rmsnorm(yraw, w.ffn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(cgate, R));
     if (wsh) shared_side();
     if (wx & 64) {  // exact wide: one read of the gate (FP8 gate_8 when available)
       if (w.gate_8) dsk::gemm_fp8w_f32_p(y, R, w.gate_8, w.gate_8s, kExperts, kDim, gl, st);
@@ -1861,18 +1873,18 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
     else
       dsk::gemm_bf16_p(y, R, w.gate, kExperts, kDim, gl, st);
   } else if (R <= kDecodeRows && w.gate_8) {
-    if (R > dsk::kLowRows && unfused16()) {
-      dsk::rmsnorm(yraw, w.ffn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(cgate, R));
+    if (ffn_norm_done) {  // W41_FUSED_AR_MHC_FFN_GATE (R=1..16 strict 0-ULP)
       dsk::gemv_fp8w_f32(y, R, w.gate_8, w.gate_8s, kExperts, kDim, gl, cgate, st);
-    } else if (ffn_norm_done) {  // W38_4_FUSED_AR_MHC_MODEL_FFN_GATE
+    } else if (R > dsk::kLowRows && unfused16()) {
+      dsk::rmsnorm(yraw, w.ffn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(cgate, R));
       dsk::gemv_fp8w_f32(y, R, w.gate_8, w.gate_8s, kExperts, kDim, gl, cgate, st);
     } else {
       dsk::gemv_fp8w_f32_norm(yraw, w.ffn_norm, kNormEps, R, w.gate_8, w.gate_8s, kExperts, kDim, gl, cgate, st, yq, ys);
     }
+  } else if (ffn_norm_done) {
+    dsk::gemv_bf16(y, R, w.gate, kExperts, kDim, gl, nullptr, cgate, false, st);
   } else if (R > dsk::kLowRows && unfused16()) {  // night: the gate on the normed rows (y is free after the attention)
     dsk::rmsnorm(yraw, w.ffn_norm, R, kDim, kNormEps, y, yq, ys, st, norm_nt(cgate, R));
-    dsk::gemv_bf16(y, R, w.gate, kExperts, kDim, gl, nullptr, cgate, false, st);
-  } else if (ffn_norm_done) {
     dsk::gemv_bf16(y, R, w.gate, kExperts, kDim, gl, nullptr, cgate, false, st);
   } else {
     dsk::gemv_bf16_norm(yraw, w.ffn_norm, kNormEps, R, w.gate, kExperts, kDim, gl, nullptr, cgate, st, yq, ys);
@@ -1991,7 +2003,10 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
       const int wx_pipe_maxr_rg =
           ((getenv("DSGB10_WX_MOE_PIPE_R64") && atoi(getenv("DSGB10_WX_MOE_PIPE_R64")) != 0) ||
            dsk::w35_down_r2() || dsk::w36b_redasync_strip()) ? 64 : 32;
-      if (wx_moe_pipe && R <= wx_pipe_maxr_rg && down_rg32_on && ffn_bulk && wide_ar2())
+      const bool w42_fuse_ffn = (R > kDecodeRows && R <= ops::w42_fused_ffn_maxr() && !dumps && !g_w38_inj_active && !ll &&
+                                 L + 1 < opt.n_layers && !active_loop_lora(L + 1) && !(engram_layer(L + 1) && store) &&
+                                 (norm_nt(c8k, R) == 0 || norm_nt(c8k, R) == 256) && !(loop_depth >= 2 && loop_st.loaded));
+      if (wx_moe_pipe && R <= wx_pipe_maxr_rg && down_rg32_on && ffn_bulk && wide_ar2() && !w42_fuse_ffn)
         launch_moe_rows_48_32();
       else
         dsk::moe_rows(yq, ys, R, ridx, rwts, w.moe, moe_pws, ymoe, st, wide_gq());
@@ -2092,7 +2107,19 @@ ffn_after_moe:
   // the experts' partial sums all-reduced, hc_post into the next block's input, and its collapse
   g_w38_attn_normed_layer = -1;
   if (!ffn_ar_done) {
-    if (ffn_bulk) {  // fused bulk all-reduce + hc_post_pre (DSGB10_WIDE_BF16RS=1: bf16-wire RS like prefill)
+    const int next_nt_w42 = norm_nt(c8k, R);
+    const bool w42_fuse_ffn = (R > kDecodeRows && R <= ops::w42_fused_ffn_maxr() && !dumps && !g_w38_inj_active && !ll &&
+                               L + 1 < opt.n_layers && !active_loop_lora(L + 1) && !(engram_layer(L + 1) && store) &&
+                               (next_nt_w42 == 0 || next_nt_w42 == 256) && !(loop_depth >= 2 && loop_st.loaded));
+    if (w42_fuse_ffn) {
+      const bool next_ay = kv_src(L + 1) || idx_src(L + 1);
+      const bool use_norm256 = (next_nt_w42 == 256);
+      ops::allreduce_hc_rmsnorm_quant(ch, ymoe, true, R, mid, f_post, f_comb, next_pm,
+                                      lw[L + 1].attn_norm, kNormEps, x, yq, ys,
+                                      next_ay ? y : nullptr, nullptr, nullptr, st, nullptr, nullptr,
+                                      use_norm256);
+      g_w38_attn_normed_layer = L + 1;
+    } else if (ffn_bulk) {  // fused bulk all-reduce + hc_post_pre (DSGB10_WIDE_BF16RS=1: bf16-wire RS like prefill)
       if (wide_ar2()) {
         ops::allreduce_bulk_hc(ch, ymoe, !ymoe_bf16, use_bf16rs, R, mid, f_post, f_comb, next_pm, x, yraw, dumps ? sub : nullptr, st);
       } else {
@@ -2103,15 +2130,19 @@ ffn_after_moe:
     } else {
       const bool next_loop_boundary =
           loop_depth >= 2 && loop_st.loaded && (L + 1 == loop_st.core_start || L + 1 == loop_st.core_end);
-      const bool can_fuse_next_attn = R <= dsk::kLowRows && !dumps && !g_w38_inj_active && !ll &&
+      const int next_nt = norm_nt(c8k, R);
+      const bool can_fuse_next_attn = R <= ops::fused_ar_mhc_maxr() && !dumps && !g_w38_inj_active && !ll &&
+                                      !(R > dsk::kLowRows && (r16_exact() & 1)) &&
+                                      !(R > dsk::kLowRows && next_nt != 0 && next_nt != 256) &&
                                       L + 1 < opt.n_layers && !active_loop_lora(L + 1) &&
-                                      !(engram_layer(L + 1) && store) && !next_loop_boundary &&
-                                      ops::fused_ar_mhc_enabled();
-      if (can_fuse_next_attn) {  // W38_4_FUSED_AR_MHC_MODEL_FFN_AR
+                                      !(engram_layer(L + 1) && store) && !next_loop_boundary;
+      if (can_fuse_next_attn) {  // W41_FUSED_AR_MHC_FFN_AR
         const bool next_ay = kv_src(L + 1) || idx_src(L + 1);
+        const bool use_norm256 = (R <= dsk::kLowRows) || (next_nt == 256);
         ops::allreduce_hc_rmsnorm_quant(ch, ymoe, true, R, mid, f_post, f_comb, next_pm,
                                         lw[L + 1].attn_norm, kNormEps, x, yq, ys,
-                                        next_ay ? y : nullptr, nullptr, nullptr, st);
+                                        next_ay ? y : nullptr, nullptr, nullptr, st, nullptr, nullptr,
+                                        use_norm256);
         g_w38_attn_normed_layer = L + 1;
       } else {
         ops::allreduce_hc(ch, ymoe, true, R, mid, f_post, f_comb, next_pm, x, yraw, dumps ? sub : nullptr, st);

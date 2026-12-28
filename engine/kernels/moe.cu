@@ -9467,7 +9467,14 @@ phase1_done:
   static const bool down_2cta = !getenv("DSGB10_MOE_DOWN_2CTA") || atoi(getenv("DSGB10_MOE_DOWN_2CTA")) != 0;
   const bool sh4 = p.w.sh_w2_4 != nullptr;
   const bool down_r2 = w35_down_r2();
-  if (down_rg32 && M <= kWRows32) {
+  // W41_MOE_COMPACT64_MINM: default 33 (M<=32 uses compact32_2cta); set 17 to test compact64_2cta on M=17..32
+  static const int c64_minm = [] {
+    const char* e = getenv("DSGB10_MOE_DOWN_COMPACT64_MINM");
+    int v = e ? atoi(e) : (kWRows32 + 1);
+    if (v <= kWRows32) fprintf(stderr, "moe: DSGB10_MOE_DOWN_COMPACT64_MINM=%d (compact64_2cta from M>=%d, 0-ULP)\n", v, v);
+    return v;
+  }();
+  if (down_rg32 && M <= kWRows32 && M < c64_minm) {
     const bool use_r2 = down_2cta && down_r2;
     const int cta_cols = use_r2 ? 32 : 64;
     if (strip && (col0 < 0 || cols < cta_cols || (col0 % cta_cols) || (cols % cta_cols) || col0 + cols > kDim))
@@ -9475,7 +9482,8 @@ phase1_done:
     Params pd = p;
     pd.tile_off = strip ? (col0 / 16) : 0;
     const int nblocks = strip ? (cols / cta_cols) : (kDim / cta_cols);
-    const bool use_pdl = !strip || col0 == 0;
+    static const bool w42_s1_pdl = std::getenv("DSGB10_W42_DOWN_STRIP1_PDL") && std::atoi(std::getenv("DSGB10_W42_DOWN_STRIP1_PDL")) != 0;
+    const bool use_pdl = w42_s1_pdl || !strip || col0 == 0;
     if constexpr (!DraftTop3) {
       if (!strip && down_geom().wide == 1) {
         constexpr int kGrid = (kT2 + 7 - 1) / 7;
@@ -9547,7 +9555,8 @@ phase1_done:
     Params pd = p;
     pd.tile_off = strip ? (col0 / 16) : 0;
     const int nblocks = strip ? (cols / 32) : (kDim / 32);
-    const bool use_pdl = !strip || col0 == 0;
+    static const bool w42_s1_pdl = std::getenv("DSGB10_W42_DOWN_STRIP1_PDL") && std::atoi(std::getenv("DSGB10_W42_DOWN_STRIP1_PDL")) != 0;
+    const bool use_pdl = w42_s1_pdl || !strip || col0 == 0;
     if constexpr (!DraftTop3) {
       if (cmp_dn) {
         auto fn = sh4 ? k_moe_down_rg_compact64_2cta<true, false, true, true>
@@ -9576,7 +9585,8 @@ phase1_done:
     Params pd = p;
     pd.tile_off = strip ? (col0 / 16) : 0;
     const int nblocks = strip ? (cols / 64) : (kDim / 16 / 4);
-    const bool use_pdl = !strip || col0 == 0;
+    static const bool w42_s1_pdl = std::getenv("DSGB10_W42_DOWN_STRIP1_PDL") && std::atoi(std::getenv("DSGB10_W42_DOWN_STRIP1_PDL")) != 0;
+    const bool use_pdl = w42_s1_pdl || !strip || col0 == 0;
     if constexpr (!DraftTop3) {
       if (cmp_dn) {
         auto fn = sh4 ? k_moe_down_rg_2cta<true, false, true, true>

@@ -1254,12 +1254,40 @@ class Server {
             ok = false;
           } else {
             src_live = (ex->slot >= 0 && !used_slot[ex->slot] && fits(ex->slot, need));
-            const int p = std::min(lcp(ex->hist, rq.prompt), n - 1);
+            const int p_raw = lcp(ex->hist, rq.prompt);
+            const int p = std::min(p_raw, n - 1);
             pl = choose(*ex, src_live, p, n);
             if (pl.how == kCold || pl.q <= 0) {
+              // Wave 42B (DSGB10_W42_BATCH_LH_REPLAY=1): preserve 0-layer last_hidden exact-hit replay vs EC=2 kCold.
+              static const bool w42_batch_lh = [] {
+                const char* e = getenv("DSGB10_W42_BATCH_LH_REPLAY");
+                const bool v = e && atoi(e) != 0;
+                if (v) std::fprintf(stderr, "serve: DSGB10_W42_BATCH_LH_REPLAY=1 (preserve 0-layer last_hidden replay vs EC=2 kCold)\n");
+                return v;
+              }();
+              bool can_lh_replay = false;
+              if (w42_batch_lh && last_hidden_replay_enabled() && !(h.flags & fe::kFlagLoop) &&
+                  !(h.flags & fe::kFlagImages) && rq.spans.empty() && ex->img_spans.empty() &&
+                  h.max_new_tokens > 0 && p_raw == n && (reuse_exact() < 2 || n <= ex->pf)) {
+                const model::Model::StateInfo info = m_.state_info(ex->h);
+                auto ring_exact_ok = [&](int end, int lo, int clo, int w, int dec_lo) {
+                  return n <= end && std::max(0, n - 128) >= std::max(lo, w - 256) &&
+                         std::max(0, n - 127) >= dec_lo && ((n & 1) == 0 || n - 1 >= std::max(clo, w - 16));
+                };
+                if ((src_live && ring_exact_ok((int)ex->hist.size(), ex->lo, ex->clo, ex->w, ex->dec_lo) &&
+                     m_.state_has_last_hidden(ex->h, n, ex->slot, 0)) ||
+                    (info.end_pos >= n && (src_live || info.saved >= n) &&
+                     ring_exact_ok(info.end_pos, ex->end_lo, ex->end_clo, ex->end_w, ex->end_dec_lo) &&
+                     m_.state_has_last_hidden(ex->h, n, -1, 1)) ||
+                    (n >= 128 && (src_live || info.saved >= n) &&
+                     std::find(ex->enc_snaps.begin(), ex->enc_snaps.end(), n) == ex->enc_snaps.end() &&
+                     m_.state_has_last_hidden(ex->h, n, -1, 2))) {
+                  can_lh_replay = true;
+                }
+              }
               // B02 / Wave 19B (CyberZenSec 18c766dd): =1 admits plain text n < 128; =2 (opt-in) admits up to bp_max_len/max_tok (< snap_every).
               const int ex_cold_lim = bp_ex_cold >= 2 ? (o_.ced ? bp_max_len : max_tok) : (kReplay - 1);
-              if (bp_ex_cold > 0 && rq.spans.empty() && n >= 1 && n <= ex_cold_lim && n <= max_tok && n < o_.snap_every) {
+              if (!can_lh_replay && bp_ex_cold > 0 && rq.spans.empty() && n >= 1 && n <= ex_cold_lim && n <= max_tok && n < o_.snap_every) {
                 pl = Plan{kCold, 0, -1};
                 src_id = h.session_id;
                 s = src_live ? ex->slot : pick_free(need);

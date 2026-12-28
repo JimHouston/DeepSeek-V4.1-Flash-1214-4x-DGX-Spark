@@ -307,6 +307,10 @@ void allreduce_hc_mix(const comm::DevChannel& ch, const void* part, bool f32, in
                       const float* scale, const float* base, const bf16* res, float* pre, float* post, float* comb,
                       bf16* stream, bf16* yraw, bf16* sub, cudaStream_t s);
 // W38_4_FUSED_AR_MHC_OPS_H: DSGB10_FUSED_AR_MHC=1 (default 0) — 0-ULP fused AR + mHC + RMSNorm + FP8(/MXFP4) quant (R=1..8).
+// W41_FUSED_AR_MHC_MAXR_DECL
+int fused_ar_mhc_maxr();
+int w42_fused_attn_maxr();
+int w42_fused_ffn_maxr();
 bool fused_ar_mhc_enabled();
 void set_fused_ar_mhc_override(int mode);
 void allreduce_hc_rmsnorm_quant(const comm::DevChannel& ch, const void* part, bool f32, int R, const bf16* res,

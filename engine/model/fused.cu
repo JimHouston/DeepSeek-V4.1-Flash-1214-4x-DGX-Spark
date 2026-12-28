@@ -1367,16 +1367,45 @@ namespace {
 int g_w38_fused_ar_mhc_override = -1;
 }  // namespace
 
-bool fused_ar_mhc_enabled() {
-  if (g_w38_fused_ar_mhc_override >= 0) return g_w38_fused_ar_mhc_override != 0;
-  static const bool on = [] {
+// W41_FUSED_AR_MHC_MAXR_IMPL
+int fused_ar_mhc_maxr() {
+  if (g_w38_fused_ar_mhc_override == 0) return 0;
+  static const int maxr = [] {
     const char* e = std::getenv("DSGB10_FUSED_AR_MHC");
-    const bool v = e && std::atoi(e) != 0;
-    if (v) std::fprintf(stderr, "model: DSGB10_FUSED_AR_MHC=1 (W38-4 0-ULP fused AR+mHC+RMSNorm+Quant, R=1..8)\n");
-    return v;
+    if (!e || std::atoi(e) == 0) return 0;
+    const char* em = std::getenv("DSGB10_FUSED_AR_MHC_MAXR");
+    int r = em ? std::atoi(em) : 8;
+    if (r < 1) r = 8;
+    if (r > kDecodeRows) r = kDecodeRows;
+    std::fprintf(stderr, "model: DSGB10_FUSED_AR_MHC=1 (W41 0-ULP fused AR+mHC+RMSNorm+Quant, R=1..%d)\n", r);
+    return r;
   }();
-  return on;
+  return (g_w38_fused_ar_mhc_override > 0 && maxr == 0) ? 8 : maxr;
 }
+
+int w42_fused_attn_maxr() {
+  static const int maxr = [] {
+    const char* e = std::getenv("DSGB10_W42_FUSED_ATTN_MAXR");
+    int r = e ? std::atoi(e) : 0;
+    if (r < 0) r = 0;
+    if (r > 48) r = 48;
+    if (r > 0) std::fprintf(stderr, "model: DSGB10_W42_FUSED_ATTN_MAXR=%d (W42 0-ULP 1-phase fused Attn AR+mHC+RMSNorm+Quant R=17..%d)\n", r, r);
+    return r;
+  }();
+  return maxr;
+}
+int w42_fused_ffn_maxr() {
+  static const int maxr = [] {
+    const char* e = std::getenv("DSGB10_W42_FUSED_FFN_MAXR");
+    int r = e ? std::atoi(e) : 0;
+    if (r < 0) r = 0;
+    if (r > 48) r = 48;
+    if (r > 0) std::fprintf(stderr, "model: DSGB10_W42_FUSED_FFN_MAXR=%d (W42 0-ULP 1-phase fused FFN AR+mHC+RMSNorm+Quant R=17..%d)\n", r, r);
+    return r;
+  }();
+  return maxr;
+}
+bool fused_ar_mhc_enabled() { return fused_ar_mhc_maxr() > 0; }
 
 void set_fused_ar_mhc_override(int mode) { g_w38_fused_ar_mhc_override = mode; }
 

@@ -4632,6 +4632,16 @@ void gemm_fp8w_f32_p(const __nv_bfloat16* x, int M, const uint8_t* W, const uint
                      cudaStream_t st) {
   if (M < 1 || K % 64 || N % 64) die("gemm_fp8w_f32_p: M=%d N=%d K=%d", M, N, K);
   G16Args a{x, K, M, K, W, S, N, N, y, nullptr, nullptr, nullptr};
+  static const int w42_gt = [] {
+    const char* e = std::getenv("DSGB10_W42_GATE_TILE");
+    int v = e ? std::atoi(e) : 0;
+    if (v > 0) std::fprintf(stderr, "prefill: DSGB10_W42_GATE_TILE=%d (0-ULP high-occupancy gate_8 for N=384 M<=64)\n", v);
+    return v;
+  }();
+  if (N == 384 && M <= 64) {
+    if (w42_gt == 1) return launch_gemm16<32, 8, 32, 8, 4, true>(a, st);
+    if (w42_gt == 2) return launch_gemm16<16, 8, 16, 8, 4, true>(a, st);
+  }
   if (N == 384 && M <= 256) return launch_gemm16<32, 32, 32, 16, 4, true>(a, st);
   launch_gemm16<128, 64, 64, 32, 3, true>(a, st);
 }
