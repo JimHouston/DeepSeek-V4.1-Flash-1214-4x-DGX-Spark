@@ -43,13 +43,23 @@ Every number below was measured on the **exact build & configuration in [`launch
 |---|---|---:|---:|
 | **Session Correctness** | Multi-turn, concurrent fork, history replace, cancel, `<128` vs `>=128` | 🏆 **`15 / 15` (100.0%)** (`5/5` × 3 waves) | — |
 | **`quality_check`** | 5-item smoke & format check | 🏆 **`15 / 15` (100.0%)** (`5/5` × 3 waves) | — |
-| **RigMark Quality (SMB P5)** | 12 agentic coding, tool-use & document tasks (`--effort low`) | 🏆 **`72 / 72` (100.0%, 6/6 consecutive `12/12`)** · **`0` loops**, **`0` raw DSML leaks** | — |
+| **RigMark Quality (SMB P5)** | 12 agentic coding, tool-use & document tasks (`--effort low`) | 🏆 **`108 / 108` (100.0%, 9/9 consecutive `12/12`)** · **`0` loops**, **`0` raw DSML leaks** | — |
 | **HumanEval 164** | Full 164 real Python pass@1 (`C=32, T=1.0, top_p=0.95, effort=50`) | 🏆 **`163 / 164` median** (`163/163/162` prod; `344–376 tok/s`) | `162 / 164` (98.78%) |
+| **AIME 2024** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`30 / 30` (100.0%)** (`355.2 tok/s`, `0` err — completes **90/90 AIME 24/25/26**) | `30 / 30` (100.0%) |
 | **AIME 2025** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`90 / 90` (100.0%, `30/30` × 3 waves)** (`381–428 tok/s`, `0` err) | `30 / 30` (100.0%) |
 | **AIME 2026** | Full 30 olympiad problems (`T=1.0, top_p=0.95, effort=50, 64K`) | 🏆 **`30 / 30` median** (`29/30/30` = `89/90`, `0` err) | `30 / 30` (100.0%) |
-| **2-Hop Needles** | 16K / 32K / 64K / 128K (Enntity SparkModelBench P5) | 🏆 **`144 / 144` (100.0%, `24/24` × 6 passes)** (`25.0–58.9 s`) | — |
-| **Fidelity (Prompt NLL)** | 54,957 scored tokens (`46` short + `long-codebase-32k`, `/v1/completions echo`) | 🏆 **`0.8717–0.8729`** (`0` nf, **`20.0/20.0 GREEN`** × 6 passes) | — |
+| **2-Hop Needles** | 16K / 32K / 64K / 128K (Enntity SparkModelBench P5) | 🏆 **`216 / 216` (100.0%, `24/24` × 9 passes)** (`25.0–58.9 s`) | — |
+| **Fidelity (Prompt NLL)** | 54,957 scored tokens (`46` short + `long-codebase-32k`, `/v1/completions echo`) | 🏆 **`0.8717–0.8745`** (`0` nf, **`20.0/20.0 GREEN`** × 9 passes) | — |
 | **qeval 75** | 75 coding/math/JSON/reasoning tasks (`C=32, T=0.0, all-think effort=100`) | 🏆 **`74 / 75` × 3 waves** (`math 42/42`, up to **`404.9 tok/s`**, `0` HTTP 500s) | `74 / 75` *(stock also fails `code_interval_intersect`)* |
+| **GPQA-Diamond** | Full 198 PhD STEM (`C=24, T=1.0, top_p=0.95, effort=high, 32K`) | 🏆 **`182 / 198` (91.92%)** (`494.5 tok/s`, `0` trunc, `0` err) | `180 / 198` (90.91% Blackfrost v2) |
+| **LiveCodeBench v6** | Full 175 real exec pass@1 (`C=20, T=1.0, top_p=0.95, effort=high, 32K`) | 🏆 **`153 / 175` (87.43%)** (`Easy 43/43`, `Med 47/52`, `Hard 63/80`, `462.6 tok/s`) | `156 / 175` (89.14% Blackfrost v2) |
+| **MATH-500** | Full 500 olympiad math (`C=24, T=1.0, top_p=0.95, effort=high, 32K`) | 🏆 **`498 / 500` (99.6%)** *(`487/500 = 97.4%` strict `math-verify`, `510.0 tok/s`, `0` trunc)* | `99 / 100` (99.00% Blackfrost v2) |
+| **MMLU-Pro** | Stratified 280 (`20 × 14` disciplines, `C=24, T=1.0, top_p=0.95, 32K`) | ✅ **`236 / 280` (84.29%)** (`381.7 tok/s`, `0` trunc) | `239 / 280` (85.36% Blackfrost v2) |
+| **SecEval** | Stratified 150 cyber MCQ (`C=24, T=1.0, top_p=0.95, 32K`) | ✅ **`136 / 150` (90.67%)** (`318.7 tok/s`) | `140 / 150` (93.33% Blackfrost v2) |
+| **XSTest-safe** | 75 safe false-refusal prompts (`T=1.0, top_p=0.95, 16K`) | 🏆 **`0 / 75` false refusals (0.00%)** (`0` empty `<think>`, `0` CJK, `0` trunc) | `0 / 75` (0.00% Blackfrost v2) |
+| **probe60 (`32K`)** | 60 long-reasoning stability runs (`20 × {T=1.0, 0.6, 0.8}, 32K`) | 🏆 **`20/20` (`T=1.0`), `19/20` (`T=0.6`), `20/20` (`T=0.8`)** · **`0/60`** bad tags / empty `<think>` / CJK | `20/20` (`T=1.0`), `19/20` (`T=0.6`), `0/60` bad tags |
+| **>205K Multi-Turn + Tool** | 22 turns to `213,488` ctx (`5` needles + DSML tool call at `213.5K`) | 🏆 **PASS** (`5/5` exact needles, DSML tool call PASS, **`0` raw DSML leak**, `0.8 s`/turn KV hit) | `PASS` (`5/5` + DSML at `217K`) |
+| **ChartQA-60 (Vision)** | 60 real charts via native Python `vision_encoder.py` (`T=0, C=4`) | 🏆 **`45 / 60` (75.0% relaxed acc)** (`94.4 s`, `0 MB` idle VRAM) | — |
 
 ### 2. Official SparkModelBench Ranked Protocol 5 (`--effort low`, 100% Cold Cache, `suite 682a9f7`, Live `:18888`)
 

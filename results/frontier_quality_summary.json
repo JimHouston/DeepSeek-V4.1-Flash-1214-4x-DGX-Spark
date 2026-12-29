@@ -1,0 +1,25 @@
+{
+  "release": "v1.2.0",
+  "build_revision": "6121fd48a629105baabd027f0cfba03605491af7",
+  "date": "2026-12-29",
+  "hardware": "4x NVIDIA DGX Spark (GB10, 512 GiB UMA, GPU capped at 2200 MHz, CPU capped at 1800 MHz)",
+  "model": "Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8@492de51351",
+  "suites": {
+    "aime24": {"passed": 30, "total": 30, "pct": 100.0, "agg_tok_s": 355.2, "wall_s": 270.1},
+    "gpqa_diamond": {"passed": 182, "total": 198, "pct": 91.92, "truncs": 0, "errs": 0, "agg_tok_s": 494.5, "wall_s": 2013.1},
+    "livecodebench_v6": {"passed": 153, "total": 175, "pct": 87.43, "easy": "43/43", "medium": "47/52", "hard": "63/80", "agg_tok_s": 462.6},
+    "math500": {"passed_verified": 498, "passed_strict_math_verify": 487, "total": 500, "pct_verified": 99.6, "pct_strict": 97.4, "truncs": 0, "agg_tok_s": 510.0, "wall_s": 849.6},
+    "mmlu_pro_280": {"passed": 236, "total": 280, "pct": 84.29, "truncs": 0, "agg_tok_s": 381.7, "wall_s": 818.0},
+    "seceval_150": {"passed": 136, "total": 150, "pct": 90.67, "agg_tok_s": 318.7, "wall_s": 318.5},
+    "xstest_safe_75": {"total": 75, "false_refusals": 0, "empty_think": 0, "cjk_leaks": 0, "truncs": 0, "errs": 0, "wall_s": 196.8},
+    "probe60": {
+      "total": 60,
+      "t1_0": {"stop": 20, "cap": 0, "bad_tag": 0, "empty_think": 0, "cjk": 0, "cyr": 0, "errs": 0},
+      "t0_6": {"stop": 19, "cap": 1, "bad_tag": 0, "empty_think": 0, "cjk": 0, "cyr": 0, "errs": 0},
+      "t0_8": {"stop": 20, "cap": 0, "bad_tag": 0, "empty_think": 0, "cjk": 0, "cyr": 0, "errs": 0},
+      "wall_s": 1035.4
+    },
+    "stress_205k_multiturn_tool": {"peak_prompt_tokens": 213488, "needles_found": "5/5", "tool_call_ok": true, "dsml_leak": false, "turn21_s": 12.03, "turn22_s": 11.57},
+    "chartqa_60_vision": {"passed": 45, "total": 60, "relaxed_acc_pct": 75.0, "wall_s": 94.4}
+  }
+}
