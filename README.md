@@ -1,6 +1,7 @@
 # DeepSeek-V4.1-Flash-1214 on 4× NVIDIA DGX Spark (Wave 42B ST3 Champion + Blackfrost v2 · `100.0` SparkIndex · `12/12` RigMark ×6 · `365+` C8 · `60/60` AIME)
 
-> **Verified Production Release (`v1.1.0` · `Wave 42B ST3 Champion + Blackfrost v2`, CUDA `13.5.79`, GPU strictly locked at `2,200 MHz` / CPU `1,800 MHz`, `0/0/0/0` XID):**
+> **Verified Production Release (`v1.2.0` · `Wave 42B ST3 Champion + Blackfrost v2 + Vision`, CUDA `13.5.79`, GPU strictly locked at `2,200 MHz` / CPU `1,800 MHz`, `0/0/0/0` XID):**
+> - 🏆 **Full 6/6 Native Capabilities (including Vision & 1M Context):** Native `vision_encoder.py` sidecar (`launch/vision-enc.sh`, `--vision-addr 127.0.0.1:18950`, `--idle-unload-s 30`, `0 MB` VRAM at idle, `0.00%` text overhead) enabled by default alongside `text`, `chat`, `tools`, `reasoning` (`off/none` + `low/high/max/1..100`), and `1,048,576` context!
 > - 🏆 **SparkModelBench Protocol 5 (`suite 682a9f7`, SparkIndex 2.3 = `100.0 / 100` [`99.9604`]):** **ALL 6 PILLARS AT FULL SCORE** — **`25.0/25.0` Quality (`12/12` RigMark)** · **`20.0/20.0` Fidelity+Needles (`24/24`)** · **`20.0/20.0` Staggered C4 (`9.02–9.24 s`)** · **`15.0/15.0` Prefill (`22.9K`)** · **`12.0/12.0` Decode (`166–171` Code / `121–131` Prose / `265–278` Struct)** · **`8.0/8.0` Concurrency (`355.8–367.4` C8!)**
 > - 🏆 **6 / 6 Consecutive Independent SMB P5 Passes:** **`72 / 72` RigMark Quality (100.0%)** (`statement-redact` PASS 6/6 after `dsfront` `TC_START_BARE` fix) · **`144 / 144` 2-Hop Needles (100.0%)** · **`0` loops**, **`0` raw DSML leaks**, **`0` HTTP 500s**
 > - 🏆 **3 / 3 Full Production Quality Waves (live `:18888`):** **`15 / 15` Session Correctness** · **`74 / 75` qeval ×3** (`math 42/42`, `404.9 tok/s`) · **`163 / 164` median HumanEval** (`488/492 = 99.2%`) · **`90 / 90` AIME 2025 (100.0%, up to `427.5 tok/s`)** · **`89 / 90` AIME 2026 (median `30/30`)**
@@ -10,7 +11,7 @@
 
 This is a **complete, self-contained, reproducible release** for serving `DeepSeek-V4.1-Flash-1214` (552B MoE + 96 GiB NVMe Engram, `1M` context, `64` slots) on a switched **4× NVIDIA DGX Spark (GB10 `sm_121a`)** TP4 cluster over dual-rail 400G RoCEv2. It includes:
 - Full C++/CUDA `sm_121a` engine (`engine/`, `0 STACK / 0 SPILLS`) with **Wave 42B 0-ULP 1-phase `FUSED_AR_MHC` Attn→FFN up to `R=48` (`W42_FUSED_ATTN_MAXR=48`)**, **batch `last_hidden` exact-hit replay preservation (`W42_BATCH_LH_REPLAY=1` + `BATCH_EXISTING_COLD=2`)**, 0-ULP `BATCH_ADAPT_BLK=1` + `DRAFT1=4` + `ENGRAM_DRAFT_PF=1`, **Wave 41 Exact Complete Top-k/Top-p + MV2 (`w41_exact_trunc.cuh`, `EXACT_TRUNC=1`)**, `TreeHostOut.seq` C=32 fix, `PDL samp_ctr RaceLock`, `WIDE_CERT`, `MOE_TETRIS`, `LMHEAD_G16`, plus `dsw_convert` & `engram_pack`
-- Full Rust OpenAI/Anthropic frontend (`frontend/`, `dsfront`, **98/98 `cargo test` PASS**) with `/v1/completions` echo/logprobs, `/tokenize`, `/detokenize`, **Wave 42B `TC_START_BARE`/`TC_START_NL` fix** for authenticated `<｜DSML｜ calls>` after `</think>` / `thinking_reserve` pivots, **Zero Raw DSML Leakage**, **LoopGuard V3**, and `--thinking-reserve-tools-min 4096`
+- Full Rust OpenAI/Anthropic frontend (`frontend/`, `dsfront`, **98/98 `cargo test` PASS**) with `/v1/completions` echo/logprobs, `/tokenize`, `/detokenize`, **Wave 42B `TC_START_BARE`/`TC_START_NL` fix** for authenticated `<｜DSML｜ calls>` after `</think>` / `thinking_reserve` pivots, **Zero Raw DSML Leakage**, **LoopGuard V3**, `--thinking-reserve-tools-min 4096`, and native **Vision sidecar (`tools/vision/vision_encoder.py` + `launch/vision-enc.sh`, `--idle-unload-s 30`, `0%` text overhead)**
 - Bundled 5.5 KB CF-MLP gate (`data/cfmlp_cml.bin`), one-command `./scripts/build.sh`, clean `./launch/start.sh` with all verified Wave 42B flags, 1 GB Blackfrost v2 HTTP Range `CRC32C` weight patcher (`scripts/blackfrost_v2/`), 46-second 5-pillar screening harness (`scripts/microtest_5pillar.py`), complete Protocol 5 benchmark receipts (`results/`), and our full **42-wave optimization & negative-results chronology ([`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md))**.
 
 > **Upstream Lineage & Licensing:** Built on the MIT-licensed C++/CUDA `dsgb10` / Pico v2 engine and `dsfront` frontend created by **Andy Shu (`@blaesus`)** and **Patrick Moorhead (`@Picom-code`)**, with MIT-licensed optimizations adapted from **knapcio** (`ds41-fast`) and **MiaAI-Lab**, and 0-ULP `FUSED_AR_MHC` / `WIDE_CERT` kernels ported from **Bonelli Systems** (`MITNC-1.0` — full license & Section 2 flow-down preserved in [`THIRD_PARTY_LICENSES/MITNC-1.0-Bonelli.txt`](THIRD_PARTY_LICENSES/MITNC-1.0-Bonelli.txt)), running on **Blackfrost Research** Curvature-Weighted DWM v2 weights over the **DeepSeek-AI** base model. See [`CREDITS.md`](CREDITS.md) and [`LICENSE`](LICENSE).
@@ -28,7 +29,7 @@ This is a **complete, self-contained, reproducible release** for serving `DeepSe
 | **Frontend** | Rust `dsfront` in [`frontend/`](frontend/) (**98/98 `cargo test` PASS**, CPU-pinned `0-4,10-14,17-19`, `TC_START_BARE`/`TC_START_NL` authenticated DSML fix, Zero Raw DSML Leakage, LoopGuard V3, `--thinking-reserve-min 2048 --thinking-reserve-tools-min 4096`) |
 | **Weights on Disk** | [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8@492de51351`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8) (v2 Curvature-Weighted DWM: 48 `attn.wo_b` weight/scale tensors modified, 96,037/96,085 tensors bit-exact original [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)) |
 | **Runtime Precision** | **SmartThink ST3 + Gentle Wide Think-OEA** (`THINK_EXACT=3`, `THINK_MINK=4`, `THINK_ROW0_EXACT=1`, `THINK_EXACT_LAYERS=0-2,37-39`, `THINK_SING_TAU=0.18`, `THINK_RENORM=1.0`, `THINK_OEA=3,24` [keeps top-3 own experts on `R>16` inside `<think>`, `R<=16` untouched, `DSML_EXACT=1` 6/6 exact]); **Exact Top-k/Top-p (`EXACT_TRUNC=1`)**; runtime MXFP4 decode (`DEC_FP4=15`, `DEC_FP4_SKIP=2`, `WIDE_FP4=31`, `FP4_MSE=2`); MoE `OEA=2,24,9` + `MOE_PRUNE=0.18,4,1.0,1,0`; one-session `RELAX=2.0/RELAX_P=0.005/RELAX_THRESH=0.05` outside `<think>` (lossless `MAXIMAL_VERIFY=2` for unseeded `T>0`); prefill `PF_DENSE_FP4=13` (all 20 layers `wo_a` in FP8) + `PF_REPLAY_FP4=0`; **checkpoint-native persistent KV** (block-32 UE8M0-scaled FP8 E4M3 sliding window `win.kv`/`win.sc` + packed MXFP4 E2M1 compressed KV `ckv.kv`/`ckv.sc` + MXFP4 indexer keys) |
-| **Serving Capacity** | `MAX_CTX = 1,048,576` (1M), `SLOTS = 64`, `BIG_SLOTS = 12`, `--engram-cache-mib 4096` |
+| **Serving Capacity** | `MAX_CTX = 1,048,576` (1M), `SLOTS = 64`, `BIG_SLOTS = 12`, `--engram-cache-mib 4096`, **Vision (`tools/vision/vision_encoder.py`, `--vision-addr 127.0.0.1:18950`, `--idle-unload-s 30`, `0 MB` idle VRAM)** |
 
 ---
 
@@ -150,9 +151,13 @@ chmod 600 ~/deepseek-1214-derisked/api-key
 cp config/.env.example launch/.env
 # Edit launch/.env (TOKENIZER, LISTEN_ADDR, LISTEN_PORT, API_KEY_FILE)
 
-# 3. Start all 4 ranks + CPU-pinned dsfront
-#    (auto-stages cfmlp_cml.bin to ~/.cache/dsgb10/ on all 4 ranks and copies dsgb10_rank to workers):
+# 3. Start all 4 ranks + CPU-pinned dsfront + Vision encoder sidecar
+#    (auto-stages cfmlp_cml.bin to ~/.cache/dsgb10/ on all 4 ranks, copies dsgb10_rank to workers,
+#     and auto-starts launch/vision-enc.sh on 127.0.0.1:18950 with --idle-unload-s 30):
 ./launch/start.sh
+
+# Optional: start/check Vision sidecar standalone (or set ENABLE_VISION=0 for text-only)
+./launch/vision-enc.sh
 
 # Check status or stop cleanly:
 ./launch/status.sh
@@ -187,10 +192,13 @@ python3 scripts/microtest_5pillar.py \
 ├── data/
 │   └── cfmlp_cml.bin                          # Bundled 5.5 KB MIT CF-MLP speculative gate weights
 ├── launch/
-│   ├── start.sh                               # Clean MIT launcher with all verified Wave 42B flags
+│   ├── start.sh                               # Clean MIT launcher with all verified Wave 42B flags + Vision sidecar
+│   ├── vision-enc.sh                          # Vision encoder sidecar launcher (Docker or native Python, --idle-unload-s 30)
 │   ├── stop.sh                                # Clean stop wrapper
 │   ├── status.sh                              # Health & status wrapper
 │   └── dsfront-pinned.sh                      # Grace ARM64 CPU-pinned dsfront helper
+├── tools/
+│   └── vision/                                # MIT DeepSeek-V4.1 ViT + aligner sidecar (vision_encoder.py, video_frames.py, tests)
 ├── config/
 │   ├── .env.example                           # Sanitized launcher environment template
 │   ├── fleet.conf.example                     # Alternate fleet template

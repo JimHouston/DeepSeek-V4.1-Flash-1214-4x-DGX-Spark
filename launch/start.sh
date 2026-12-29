@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Start DeepSeek-V4.1-Flash-1214 (Wave 40 ST3 Champion + Blackfrost v2) on 4x NVIDIA DGX Spark.
+# Start DeepSeek-V4.1-Flash-1214 (Wave 42B ST3 Champion + Blackfrost v2 + Vision) on 4x NVIDIA DGX Spark.
 # Original MIT launcher invoking engine/server/service.sh with the exact verified
-# 249-flag Wave 40 ST3 production configuration (GPU locked at 2,200 MHz / CPU 1,800 MHz).
+# Wave 42B ST3 production configuration (GPU locked at 2,200 MHz / CPU 1,800 MHz) + Vision sidecar.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,7 +31,14 @@ MAX_CTX="${MAX_CTX:-1048576}"
 SLOTS="${SLOTS:-64}"
 BIG_SLOTS="${BIG_SLOTS:-12}"
 ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-4096}"
-VISION_ADDR="${VISION_ADDR:-}"
+ENABLE_VISION="${ENABLE_VISION:-1}"
+VISION_PORT="${VISION_PORT:-18950}"
+VISION_AUTOSTART="${VISION_AUTOSTART:-1}"
+if [[ "$ENABLE_VISION" == "1" ]]; then
+  VISION_ADDR="${VISION_ADDR:-127.0.0.1:$VISION_PORT}"
+else
+  VISION_ADDR=""
+fi
 DSFRONT_CPUS="${DSFRONT_CPUS:-0-4,10-14,17-19}"
 
 if [[ ! -x "$DSGB10_BIN" ]]; then
@@ -390,11 +397,18 @@ FRONT_ARGS=(
 [[ -n "$VISION_ADDR" ]] && FRONT_ARGS+=("--vision-addr" "$VISION_ADDR")
 export DSGB10_FRONT_ARGS="${FRONT_ARGS[*]} ${EXTRA_FRONT_ARGS:-}"
 
-echo "Starting DeepSeek-V4.1-Flash-1214 (Wave 40 ST3 Champion + Blackfrost v2)"
+if [[ "$ENABLE_VISION" == "1" && "$VISION_AUTOSTART" == "1" && "$VISION_ADDR" == "127.0.0.1:$VISION_PORT" ]]; then
+  if ! (echo >/dev/tcp/127.0.0.1/"$VISION_PORT") >/dev/null 2>&1; then
+    "$ROOT/launch/vision-enc.sh"
+  fi
+fi
+
+echo "Starting DeepSeek-V4.1-Flash-1214 (Wave 42B ST3 Champion + Blackfrost v2)"
 echo "  Fleet    : $FLEET"
 echo "  Engine   : $DSGB10_BIN"
 echo "  Frontend : $DSGB10_FRONT_BIN"
 echo "  Listen   : $DSGB10_ADDR:$DSGB10_PORT"
+echo "  Vision   : ${VISION_ADDR:-disabled}"
 echo "  Model    : $MODEL_NAME (MAX_CTX=$MAX_CTX, SLOTS=$SLOTS/$BIG_SLOTS)"
 
 exec "$ROOT/engine/server/service.sh" start
