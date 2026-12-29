@@ -151,12 +151,25 @@ chmod 600 ~/deepseek-1214-derisked/api-key
 cp config/.env.example launch/.env
 # Edit launch/.env (TOKENIZER, LISTEN_ADDR, LISTEN_PORT, API_KEY_FILE)
 
+# 2b. Prepare the 970 MB Vision checkpoint directory (extracts the 266 unmodified BF16 vision/aligner/image
+#     tensors + tokenizer/config/inference metadata into ~/deepseek-1214/data/ckpt-official — works via HTTP Range
+#     without downloading all 510 GB of shards, or pass --from-local /path/to/hf-checkpoint):
+python3 scripts/extract_vision_safetensors.py \
+  --out ~/deepseek-1214/data/ckpt-official \
+  --repo deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+  --revision 1589ebaad349c28fa53ee02584ff0b48c1728522
+# (Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8@492de51351f7e1c579df7a09a947a4c27e98e1e3
+#  carries the exact same 266 unmodified vision tensors across 34 shards; vision_encoder.py reads
+#  model.safetensors.index.json and works directly with either the extracted vision.safetensors or a full HF dir.)
+
 # 3. Start all 4 ranks + CPU-pinned dsfront + Vision encoder sidecar
 #    (auto-stages cfmlp_cml.bin to ~/.cache/dsgb10/ on all 4 ranks, copies dsgb10_rank to workers,
 #     and auto-starts launch/vision-enc.sh on 127.0.0.1:18950 with --idle-unload-s 30):
 ./launch/start.sh
 
-# Optional: start/check Vision sidecar standalone (or set ENABLE_VISION=0 for text-only)
+# Optional: run/check Vision sidecar standalone (exact settings used for SparkModelBench v1.2.0):
+#   VISION_PRELOAD=0 python3 tools/vision/vision_encoder.py \
+#     --host 127.0.0.1 --port 18950 --model ~/deepseek-1214/data/ckpt-official --idle-unload-s 30
 ./launch/vision-enc.sh
 
 # Check status or stop cleanly:
@@ -211,6 +224,7 @@ python3 scripts/microtest_5pillar.py \
 │   └── apply_pdl_racelock_fix.py              # Reference patch (already baked into engine/)
 ├── scripts/
 │   ├── build.sh                               # One-command build for engine, packers, frontend & ARM64 CRC32C
+│   ├── extract_vision_safetensors.py          # Extract 266 unmodified BF16 vision tensors (~970 MB) + index from HF/local shards
 │   ├── blackfrost_v2/                         # 1 GB HTTP Range Blackfrost v2 DSW patcher + CRC32C
 │   └── microtest_5pillar.py                   # 46-second 5-pillar screening harness
 └── results/

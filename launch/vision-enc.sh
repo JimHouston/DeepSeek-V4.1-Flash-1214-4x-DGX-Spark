@@ -22,8 +22,8 @@ if (echo >/dev/tcp/127.0.0.1/"$VISION_PORT") >/dev/null 2>&1; then
   exit 0
 fi
 
-if [[ ! -f "$CKPT_DIR/vision.safetensors" ]]; then
-  echo "ERROR: Missing $CKPT_DIR/vision.safetensors (set CKPT_DIR in launch/.env to checkpoint dir containing vision.safetensors, config.json, and inference/)." >&2
+if [[ ! -f "$CKPT_DIR/model.safetensors.index.json" ]]; then
+  echo "ERROR: Missing $CKPT_DIR/model.safetensors.index.json (point CKPT_DIR to a full HF checkpoint or run ./scripts/extract_vision_safetensors.py --out \"$CKPT_DIR\")." >&2
   exit 1
 fi
 
