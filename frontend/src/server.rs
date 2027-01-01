@@ -460,6 +460,7 @@ pub struct Prepared {
     pub special_spans: Option<Vec<(usize, usize)>>,
     pub mode: ThinkingMode,
     pub tools: bool,
+    pub named_tool: Option<String>,
     pub json_mode: bool,
     pub stream: bool,
     pub include_usage: bool,
@@ -746,11 +747,27 @@ pub fn prepare(cfg: &ServerConfig, req: &Value) -> Result<Prepared, String> {
     messages.iter_mut().for_each(crate::encoding::neutralize_image_placeholder);
 
     // tools, hosted on a leading system message
-    let tool_choice_none = r.get("tool_choice").and_then(Value::as_str) == Some("none");
-    let tools: Vec<Value> = match r.get("tools") {
-        Some(Value::Array(ts)) if !ts.is_empty() && !tool_choice_none => ts.iter().map(tool_payload).collect::<Result<_, _>>()?,
+    let choice = &req["tool_choice"];
+    let mut tools: Vec<Value> = match r.get("tools") {
+        Some(Value::Array(ts)) if choice != "none" => ts.iter().map(tool_payload).collect::<Result<_, _>>()?,
         _ => Vec::new(),
     };
+    if !choice.is_null() && choice != "none" && choice != "auto" {
+        let name = choice["function"]["name"].as_str().ok_or("expected tool_choice none, auto or a named function")?;
+        if choice["type"] != "function" || name.is_empty() || name.len() > 64
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            || choice != &json!({"type":"function","function":{"name":name}})
+        {
+            return Err("invalid named function tool_choice".into());
+        }
+        tools.retain(|t| t["function"]["name"] == name);
+        if tools.len() != 1 || !tools[0]["namespace"].is_null() || !tools[0]["function"]["namespace"].is_null()
+            || req["tools"].as_array().is_none_or(|ts| ts.iter().any(|t| t["type"] != "function"))
+        {
+            return Err("tool_choice must identify one declared, non-namespaced function".into());
+        }
+        messages.insert(0, json!({"role":"system", "content":format!("You must call {name} exactly once. Do not answer with text.")}));
+    }
     if !tools.is_empty() {
         if messages[0]["role"] != "system" {
             messages.insert(0, json!({"role": "system", "content": ""}));
@@ -882,6 +899,9 @@ pub fn prepare(cfg: &ServerConfig, req: &Value) -> Result<Prepared, String> {
     };
     let ignore_eos = truthy(r.get("ignore_eos"));
     let stream = truthy(r.get("stream"));
+    if stream && logprobs && choice.is_object() {
+        return Err("streaming logprobs are not supported with named tool_choice".into());
+    }
     let include_usage = truthy(r.get("stream_options").and_then(|s| s.get("include_usage")));
     let cache_salt = parse_cache_salt(r.get("cache_salt"))?;
     Ok(Prepared {
@@ -889,6 +909,7 @@ pub fn prepare(cfg: &ServerConfig, req: &Value) -> Result<Prepared, String> {
         special_spans,
         mode,
         tools: !tools.is_empty(),
+        named_tool: choice["function"]["name"].as_str().map(str::to_owned),
         json_mode,
         stream,
         include_usage,
@@ -1736,7 +1757,7 @@ pub(crate) async fn start(app: &Arc<App>, p: &Prepared, pass: Pass, received_at:
         stop_in_bytes: 0,
         stop_out_bytes: 0,
         pending_markers: Vec::new(),
-        parser: StreamParser::with_tools_streaming(p.mode, p.tools, p.stream),
+        parser: StreamParser::with_tools_streaming(p.mode, p.tools, p.stream && p.named_tool.is_none()),
         dec: StreamDecoder::default(),
         ids: Vec::new(),
         kept: 0,
@@ -1893,7 +1914,7 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
         stop_in_bytes: 0,
         stop_out_bytes: 0,
         pending_markers: Vec::new(),
-        parser: StreamParser::with_tools_streaming(p.mode, p.tools, p.stream),
+        parser: StreamParser::with_tools_streaming(p.mode, p.tools, p.stream && p.named_tool.is_none()),
         dec: StreamDecoder::default(),
         ids: Vec::new(),
         kept: 0,
@@ -2015,6 +2036,24 @@ pub(crate) async fn collect(gen: &mut Gen) -> Result<(Vec<Delta>, End), ApiError
     }
 }
 
+// Validate the entire turn before exposing any executable call, including over SSE.
+async fn collect_chat(gen: &mut Gen, p: &Prepared) -> Result<(Vec<Delta>, End), ApiError> {
+    let (deltas, end) = collect(gen).await?;
+    if let Some(expected) = &p.named_tool {
+        let mut calls = deltas.iter().filter_map(|d| match d {
+            Delta::ToolCall(_, name, args) => Some((name, args)),
+            _ => None,
+        });
+        let valid = calls.next().is_some_and(|(name, args)| {
+            name == expected && serde_json::from_str::<Value>(args).is_ok_and(|v| v.is_object())
+        });
+        if !valid || calls.next().is_some() || gen.parser.truncated_tool_call() || !matches!(end.finish, Finish::ToolCalls) {
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "tool_choice_error", "model did not produce the requested tool_choice"));
+        }
+    }
+    Ok((deltas, end))
+}
+
 async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
     let received_at = Instant::now();
     if let Err(e) = check_auth(&app, &headers) {
@@ -2044,7 +2083,7 @@ async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
     let created = now_secs();
     let model = app.cfg.model_name.clone();
     // non-streaming
-    let (deltas, End { finish, usage, .. }) = match collect(&mut gen).await {
+    let (deltas, End { finish, usage, .. }) = match collect_chat(&mut gen, &p).await {
         Ok(x) => x,
         Err(e) => return e.response(),
     };
@@ -2544,6 +2583,7 @@ async fn completions(State(app): State<Arc<App>>, headers: HeaderMap, body: Byte
         special_spans: None,
         mode: ThinkingMode::Chat,
         tools: false,
+        named_tool: None,
         json_mode: false,
         stream: stream_on,
         include_usage,
@@ -2741,6 +2781,25 @@ pub(crate) fn stream<W: Wire>(app: Arc<App>, p: Prepared, req: Value, pass: Opti
         };
         dump(&app, &req, &p, &gen);
         if !send_all(&tx, wire.start(gen.prompt_ids.len())).await {
+            return;
+        }
+        if p.named_tool.is_some() {
+            // Use complete calls, not incremental name/argument fragments. Keep cancellation live.
+            let result = tokio::select! {
+                _ = tx.closed() => return,
+                result = collect_chat(&mut gen, &p) => result,
+            };
+            match result {
+                Ok((deltas, end)) => {
+                    for d in deltas {
+                        if !send_all(&tx, wire.delta(d)).await {
+                            return;
+                        }
+                    }
+                    send_all(&tx, wire.finish(&end)).await;
+                }
+                Err(e) => { send_all(&tx, wire.error(&e)).await; }
+            }
             return;
         }
         let pace_cap_ms: f64 = std::env::var("DSGB10_SSE_PACE_MS")
@@ -3080,6 +3139,36 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    fn named_request() -> Value {
+        let mut r = request();
+        r["tools"] = json!([
+            {"type":"function","function":{"name":"other_tool"}},
+            {"type":"function","function":{"name":"get_time"}}
+        ]);
+        r["tool_choice"] = json!({"type":"function","function":{"name":"get_time"}});
+        r
+    }
+
+    #[test]
+    fn named_choice_prompt() {
+        let mut r = named_request();
+        let p = prepare(&cfg(), &r).unwrap();
+        assert!(!p.prompt.contains("other_tool"));
+        assert!(p.prompt.contains("must call get_time"));
+        let mut unsupported = r.clone();
+        unsupported["stream"] = json!(true);
+        unsupported["logprobs"] = json!(true);
+        assert!(prepare(&cfg(), &unsupported).is_err());
+        for bad in [json!("required"), json!(false), json!({}), json!({"type":"function","function":{"name":"unknown"}})] {
+            r["tool_choice"] = bad;
+            assert!(prepare(&cfg(), &r).is_err());
+        }
+        r["tool_choice"] = json!("auto");
+        assert!(prepare(&cfg(), &r).unwrap().prompt.contains("other_tool"));
+        r["tool_choice"] = json!("none");
+        assert!(!prepare(&cfg(), &r).unwrap().prompt.contains("get_time"));
     }
 
     fn request() -> Value {
@@ -3612,12 +3701,46 @@ pub(crate) mod tests {
                     {"id": 259, "content": crate::encoding::THINK_END, "special": true, "normalized": false},
                     {"id": 260, "content": crate::encoding::USER_SP, "special": true, "normalized": false},
                     {"id": 261, "content": crate::encoding::ASSISTANT_SP, "special": true, "normalized": false},
+                    {"id": 262, "content": crate::encoding::DSML, "special": true, "normalized": false},
                 ]
             })
             .to_string(),
         )
         .unwrap();
         Arc::new(tok)
+    }
+
+    #[tokio::test]
+    async fn named_choice_response() {
+        let tok = test_byte_tokenizer();
+        let sock = std::env::temp_dir().join(format!("dsfront-choice-{}.sock", std::process::id()));
+        let mock = tokio::spawn(crate::mock::run(crate::mock::MockConfig {
+            socket: sock.clone(), tok: tok.clone(), delay: Duration::ZERO,
+            prefill_tok_per_s: 0.0, max_context: 8192,
+        }));
+        let engine = EngineClient::start(sock.clone());
+        assert!(engine.wait_connected(Duration::from_secs(3)).await.is_some());
+        let app = App::new(cfg(), tok, engine);
+        for stream in [false, true] {
+            for input in ["hi", "MOCK_TOOL other_tool {}", "MOCK_TOOL get_time {}"] {
+                let mut r = named_request();
+                r["stream"] = json!(stream);
+                r["messages"][0]["content"] = json!(input);
+                let resp = chat(State(app.clone()), HeaderMap::new(), Bytes::from(r.to_string())).await;
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                let body = std::str::from_utf8(&bytes).unwrap();
+                if input.contains("get_time") {
+                    assert!(body.contains("\"name\":\"get_time\"") && body.contains("\"finish_reason\":\"tool_calls\""), "{body}");
+                } else {
+                    assert!(body.contains("tool_choice") && body.contains("\"error\""), "{body}");
+                    assert!(!body.contains("other_tool") && !body.contains("\"finish_reason\":\"stop\""));
+                    assert!(stream || status.is_server_error());
+                }
+            }
+        }
+        mock.abort();
+        let _ = std::fs::remove_file(sock);
     }
 
     #[tokio::test]
